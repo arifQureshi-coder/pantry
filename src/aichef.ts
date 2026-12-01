@@ -9,11 +9,10 @@ import { dietOk, DIETS } from './diets.ts';
 
 export const AI_PER_DAY = 3; // taps a day, shared across all collections
 export const MIN_TYPES = 3;  // fewer ingredients than this: not enough to cook from
-
-/** How many meals to ask for: 3 for a low pantry, up to 9 for a full one. */
-export function mealCount(types: number) { return Math.max(3, Math.min(9, Math.floor(types / 2))); }
-/** A low pantry: only 3 ideas, with a note to add groceries. */
-export const lowPantry = (types: number) => types < 8;
+/** Every tap asks for up to this many meals. Fewer back = that's all the good ideas for these groceries. */
+export const AI_TARGET = 6;
+/** The groceries a set of AI meals was made from (their Types). When this changes, new ideas are possible. */
+export const pantrySig = (pantry: ChefPantry[]) => pantry.map(p => p.type).sort().join('|');
 export interface AiIngredient { name: string; qty: string; have: boolean; }
 export interface AiMeal {
   id: string; name: string; cuisine: string; emoji: string; minutes: number;

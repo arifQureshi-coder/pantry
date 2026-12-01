@@ -388,3 +388,5 @@ button.card:active { background: var(--surface-2); }
 .ai-loading { text-align: center; padding: 30px 10px; }
 .ai-wand { font-size: 56px; animation: wand .9s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .ai-wand { animation: none; } }
+.ai-h { margin: 6px 0 2px; font-size: 14px; color: var(--muted); }
+.ai-h:first-child { color: #c026d3; }

@@ -1,6 +1,6 @@
 import { guessType, typeIngredients, typeById, FOOD_TYPES } from '../src/foodtypes.ts';
 import { dietOk } from '../src/diets.ts';
-import { parseChef, chefPrompt, salvageMeals, mealCount, lowPantry } from '../src/aichef.ts';
+import { parseChef, chefPrompt, salvageMeals, pantrySig, AI_TARGET } from '../src/aichef.ts';
 import { cleanName, mapIngredient, mapIngredients, related, isBasic, fixKey, INGREDIENT_NAMES } from '../src/ingredients.ts';
 import { parseMeal, scoreMeal, rankRegion, pickCards, allPicks, setCount, PER_SET, cookWith, regionOf, splitSteps, fetchAllMeals, neededIngredients, heroKind, isMain, type Meal, type PantryIng } from '../src/recipes.ts';
 
@@ -217,8 +217,8 @@ const parsed = parseChef(aiAnswer, chefPantry, { diets: ['halal'] });
 eq(parsed.map(m => m.name), ['Chana Masala'], 'AI answer: diet-breaking (pork) and broken meals are dropped');
 eq([parsed[0].mainHave, parsed[0].buy], [true, ['coriander']], 'AI answer: "have" worked out from the pantry, not trusted from AI; basics not to buy');
 check(!('thumb' in parsed[0]), 'AI meals have no photo (emoji card)');
-eq([mealCount(3), mealCount(6), mealCount(10), mealCount(18), mealCount(40)], [3, 3, 5, 9, 9], 'meals per tap: 3 for a low pantry, up to 9 for a full one');
-check(lowPantry(5) && !lowPantry(12), 'low pantry gets the "not enough ingredients for more" note');
+eq(AI_TARGET, 6, 'every tap asks for up to 6 meals');
+check(pantrySig(chefPantry) === pantrySig([...chefPantry].reverse()) && pantrySig(chefPantry) !== pantrySig([...chefPantry, { type: 'Lentils', ings: ['lentil'], expiring: false }]), 'grocery signature: same groceries = same; a new Type = different (Make more turns back on)');
 check(/Suggest 6 different/.test(chefPrompt(chefPantry, { count: 6 })) && /return fewer/.test(chefPrompt(chefPantry, { count: 6 })), 'prompt asks for the right number, fewer if not enough');
 // The real error: a stray character outside the JSON strings. Readable meals are kept; the app doesn't break.
 const broken = '{"meals":[' + JSON.stringify(aiAnswer.meals[0]) + ',而' + JSON.stringify(aiAnswer.meals[1]) + ']}';

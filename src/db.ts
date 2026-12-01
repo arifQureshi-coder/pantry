@@ -208,7 +208,8 @@ export async function getCustomTypes(): Promise<FoodType[]> {
 export async function saveCustomTypes(list: FoodType[]) { await put('kv', { key: 'customTypes', value: list.map(({ kw, ...t }) => (void kw, t)) }); }
 
 /** AI Chef: today's taps (shared across collections) and each collection's saved meals, so reopening costs nothing and works offline. */
-export interface AiCol { sets: import('./aichef').AiMeal[][]; view: number; low?: boolean; }
+/** sets: one per tap, oldest first. full: the last tap got the whole 6; if not, sig = the groceries it was made from. */
+export interface AiCol { sets: import('./aichef').AiMeal[][]; view: number; full?: boolean; sig?: string; }
 export interface AiDay { date: string; uses: number; byCol: Record<string, AiCol>; }
 export async function getAiDay(today: string): Promise<AiDay> {
   const row = await get<{ key: string; value: any }>('kv', 'aiChef');

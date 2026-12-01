@@ -74,7 +74,8 @@ await ctx.route(/generativelanguage\.googleapis\.com/, route => {
   const body = JSON.parse(route.request().postData() || '{}');
   aiPrompts.push(body.contents?.[0]?.parts?.[0]?.text ?? '');
   // aiMode: 'ok' = clean JSON; 'broken' = a stray character between meals (the real bug); 'garbage' = nothing usable.
-  const text = aiMode === 'garbage' ? 'Sorry 而 I cannot' : aiMode === 'broken'
+  const six = { meals: [AI_MEALS.meals[0], ...['Lamb Karahi', 'Lamb Pulao', 'Lamb Kofta', 'Lamb Wraps', 'Lamb Pasta'].map(name => ({ ...AI_MEALS.meals[0], name }))] };
+  const text = aiMode === 'six' ? JSON.stringify(six) : aiMode === 'garbage' ? 'Sorry 而 I cannot' : aiMode === 'broken'
     ? '{"meals":[' + JSON.stringify(AI_MEALS.meals[0]) + ',而' + JSON.stringify(AI_MEALS.meals[1]) + ']}' : JSON.stringify(AI_MEALS);
   return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) });
 });
@@ -283,6 +284,8 @@ check(!seen.includes('Beef Ragu'), 'Halal: Beef Ragu (red wine) is not shown', s
 
 // ---------- 8. AI Chef (its own neon pop-up) ----------
 const aiSheet = '.sheet-wrap.open .sheet.neon';
+const openAi = async () => { await page.locator('#ai-go').click(); await page.waitForSelector(`${aiSheet} #ai-more`); };
+const closeAi = async () => { await page.locator(`${aiSheet} .sheet-back`).click(); await closed(); };
 check(/3 of 3 left today · shared across all collections/.test(await page.locator('.ai-left').innerText()) && /Make my recipes/.test(await page.locator('#ai-go').innerText()), 'Picks shows only the magic button and the shared taps');
 await page.locator('#ai-go').click();
 await page.waitForSelector(`${aiSheet} .ai-card`);
@@ -293,9 +296,12 @@ check(/Keema Matar[\s\S]*✓ Main: lamb mince[\s\S]*Buy: onion \+ garam masala/i
 check(/Spaghetti Bolognese[\s\S]*🛒 Buy beef mince/i.test(aiCards[1]), 'AI card: the app checks the pantry itself (beef mince not in stock → buy)', flat(aiCards[1]));
 check(await page.locator(`${aiSheet} .ai-card .ai-illu`).count() === 2 && await page.locator(`${aiSheet} .ai-card img`).count() === 0, 'AI meals use emoji cards, no photos');
 check(/2 of 3 left today/.test(await page.locator(`${aiSheet} .ai-left`).innerText()), 'AI Chef: 2 of 3 left today');
-check(await page.locator('.page .pick').count() > 0 && await page.locator('.page .ai-card').count() === 0, 'the recipe book stays on Picks, separate from AI');
 const sent = aiPrompts[0] ?? '';
-check(/Lamb mince \(use soon\)/.test(sent) && /Must be: Halal/.test(sent) && !/Chickpeas/.test(sent) && !/WW|7\.5|\$/.test(sent) && /Suggest \d different/.test(sent), 'AI gets Types from Regular only (no product names, prices or emergency stock), expiring first, diet, a meal count', sent.slice(0, 200));
+check(/Suggest 6 different/.test(sent) && /Lamb mince \(use soon\)/.test(sent) && /Must be: Halal/.test(sent) && !/Chickpeas/.test(sent) && !/WW|7\.5|\$/.test(sent), 'AI asked for up to 6, Types from Regular only (no names, prices, emergency stock), expiring first, diet', sent.slice(0, 200));
+// Fewer than 6 back: that's all the good ideas for these groceries; Make more is off (no tap wasted).
+check(/Only 2 good ideas from what you have in Regular/.test(await page.locator(aiSheet).innerText()), 'fewer than 6: says only 2 good ideas from what you have');
+check(await page.locator('#ai-more').isDisabled() && /That's all the good ideas for what's in Regular right now/.test(await page.locator('#ai-more').innerText()), '"Make more" off until the groceries change');
+check(await page.locator('.page .pick').count() > 0 && await page.locator('.page .ai-card').count() === 0, 'the recipe book stays on Picks, separate from AI');
 await shot('3-ai-chef');
 await page.locator(`${aiSheet} .ai-card`, { hasText: 'Keema' }).click();
 await page.waitForSelector('#ai-add');
@@ -304,7 +310,7 @@ await page.locator('#ai-add').click();
 await page.waitForSelector('#ai-add', { state: 'detached' });
 m = await readDb();
 check(m.shopping.some(s => s.name === 'garam masala'), 'AI recipe: missing item added to the shopping list');
-await page.locator(`${aiSheet} .sheet-back`).click(); await closed();
+await closeAi();
 check(/See your AI recipes \(2\)/.test(await page.locator('#ai-go').innerText()), 'closed: the button now says "See your AI recipes (2)"');
 
 // Changing collection: that collection's button; Regular's meals come back for free.
@@ -312,18 +318,27 @@ await page.locator('#pk-col').selectOption('col-emerg');
 await page.waitForSelector('#ai-go');
 check(/Not enough ingredients in Emergency/.test(await page.locator('#ai-go').innerText()) && await page.locator('#ai-go').isDisabled(), 'Emergency (2 types): "not enough ingredients", no tap used');
 await page.locator('#pk-col').selectOption('regular');
-await page.locator('#ai-go').click();
-await page.waitForSelector(`${aiSheet} .ai-card`);
-check(await page.locator(`${aiSheet} .ai-card`).count() === 2 && aiPrompts.length === 1, 'back to Regular: saved meals open again, no new AI call');
 
-// Broken AI text: readable meals are kept; nothing breaks.
+// New groceries → Make more is back on. Broken AI text: readable meals are kept; nothing breaks.
+await page.locator('[data-tab=items]').click();
+await newItem('Red Lentils 1kg'); await saveNoExpiry();
+await page.locator('[data-tab=picks]').click();
+await openAi();
+check(await page.locator('#ai-more').isEnabled() && aiPrompts.length === 1, 'new Type in Regular: "Make more" is on again; opening saved meals made no AI call');
 aiMode = 'broken';
 await page.locator('#ai-more').click();
-await page.waitForSelector(`${aiSheet} .ai-sets:has-text("AI set 2 of 2")`);
-check(/Keema Matar/.test(await page.locator(`${aiSheet} .ai-card`).first().innerText()) && await page.locator('.oops').count() === 0, 'broken AI answer (stray 而): meals salvaged, no error');
-check(/1 of 3 left today/.test(await page.locator(`${aiSheet} .ai-left`).innerText()), '1 of 3 left');
+await page.waitForSelector(`${aiSheet} .ai-h:has-text("New")`);
+const heads = await page.locator(`${aiSheet} .ai-h`).allInnerTexts();
+check(heads.join('|') === '✨ New|Earlier' && await page.locator(`${aiSheet} .ai-card`).count() === 4 && await page.locator(`${aiSheet} .ai-sets`).count() === 0, 'one list, newest first ("New", then "Earlier"), no pages', heads.join('|'));
+check(await page.locator('.oops').count() === 0 && /1 of 3 left today/.test(await page.locator(`${aiSheet} .ai-left`).innerText()), 'broken AI answer (stray 而): meals salvaged, no error; 1 of 3 left');
+await closeAi();
+check(/See your AI recipes \(4\)/.test(await page.locator('#ai-go').innerText()), 'button shows the total: "See your AI recipes (4)"');
 
 // Last tap: confirm first. Garbage answer: one quiet retry, then a friendly message; the tap is not used.
+await page.locator('[data-tab=items]').click();
+await newItem('Paneer 200g'); await saveNoExpiry();
+await page.locator('[data-tab=picks]').click();
+await openAi();
 aiMode = 'garbage';
 const callsNow = aiPrompts.length;
 await page.locator('#ai-more').click();
@@ -338,11 +353,25 @@ await page.locator('#ai-last').click();
 await page.waitForFunction(() => /Something went wrong/.test(document.querySelector('.sheet.neon')?.textContent ?? ''), null, { timeout: 10000 });
 check(aiPrompts.length === callsNow + 2, 'garbage answer: retried once quietly', String(aiPrompts.length - callsNow));
 check(/1 of 3 left today/.test(await page.locator(`${aiSheet} .ai-left`).innerText()) && /didn't use a try/.test(await page.locator(aiSheet).innerText()), 'failed AI run says "Something went wrong" and does not use the tap');
-await page.locator(`${aiSheet} .sheet-back`).click(); await closed();
+// A full 6: Make more stays available (until the day's tries run out).
+aiMode = 'six';
+await page.locator('#ai-more').click();
+await page.locator('#ai-last').click();
+await page.waitForFunction(() => document.querySelectorAll('.sheet.neon .ai-card').length >= 10, null, { timeout: 10000 });
+check(!/Only \d good idea/.test(await page.locator(aiSheet).innerText()) && /No more today/.test(await page.locator('#ai-more').innerText()), '6 back: no "only" note; Make more stops only because the tries are used up');
+await closeAi();
+// Testing helper: reset today's tries.
+await page.locator('header [data-settings]').click();
+await page.locator('#s-ai-reset').click();
+await page.locator('[data-tab=picks]').click();
+check(/3 of 3 left today/.test(await page.locator('.ai-left').innerText()), 'Settings → "Reset today\'s AI tries" gives 3 again (for testing)');
+await openAi();
+check(await page.locator('#ai-more').isEnabled(), 'after a full 6 and a reset, Make more is on');
+await closeAi();
 aiMode = 'ok';
 await page.reload({ waitUntil: 'networkidle' });
 await page.locator('[data-tab=picks]').click();
-check(/See your AI recipes \(2\)/.test(await page.locator('#ai-go').innerText()), 'AI meals kept after reopening');
+check(/See your AI recipes \(10\)/.test(await page.locator('#ai-go').innerText()), 'AI meals kept after reopening (total 10)', await page.locator('#ai-go').innerText());
 
 // Any unexpected error anywhere: friendly pop-up, app keeps working.
 await page.evaluate(() => setTimeout(() => { throw new Error('test boom'); }));

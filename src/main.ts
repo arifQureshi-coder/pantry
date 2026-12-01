@@ -9,7 +9,7 @@ import { fixKey, canonical, isBasic } from './ingredients';
 import { allPicks, setCount, PER_SET, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
 import { FOOD_TYPES, TYPE_SECTIONS, typeById, typeIngredients, guessType, type FoodType } from './foodtypes';
 import { DIETS } from './diets';
-import { chefPrompt, parseChef, salvageMeals, mealCount, lowPantry, AI_PER_DAY, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
+import { chefPrompt, parseChef, salvageMeals, pantrySig, AI_PER_DAY, AI_TARGET, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
 import { ocrExpiry, ocrReceiptPhotos } from './ocr';
 import { parseReceiptParts, receiptTotalCheck, shouldFallbackToAi } from './receipt';
 // Camera/barcode code (~400 KB) is loaded only when first needed.
@@ -1119,7 +1119,7 @@ function aiChefHtml() {
   const left = Math.max(0, AI_PER_DAY - A.day.uses);
   const enough = chefPantry().length >= MIN_TYPES;
   const c = aiCol();
-  const saved = c?.sets[c.view]?.length ?? 0;
+  const saved = c?.sets.flat().length ?? 0;
   const keyNote = hasKey(S.settings) ? '' : '<p class="muted small center">Uses your AI key: add a free Gemini key in ⚙️ Settings.</p>';
   const title = saved ? `See your AI recipes (${saved})` : 'Make my recipes';
   const sub = saved ? `Saved for ${esc(colLabel())} · tap to open` : !enough ? `Not enough ingredients in ${esc(colLabel())} yet` : `Personalised meals from your ${esc(colLabel())} groceries`;
@@ -1145,26 +1145,27 @@ function paintAiSheet() {
   const left = Math.max(0, AI_PER_DAY - A.day.uses);
   const enough = chefPantry().length >= MIN_TYPES;
   const c = aiCol();
-  const set = c?.sets[c.view] ?? [];
-  const cards = set.map(m => `<button class="ai-card" data-ai="${esc(m.id)}">${aiEmoji(m)}
+  const pantry = chefPantry();
+  const usedUp = !!c && c.full === false && c.sig === pantrySig(pantry);
+  const lastSet = c?.sets[c.sets.length - 1] ?? [];
+  const card = (m: AiMeal) => `<button class="ai-card" data-ai="${esc(m.id)}">${aiEmoji(m)}
       <span class="ai-body"><span class="pick-region">✨ AI · ${esc(m.cuisine || 'Home style')} · ${m.minutes} min</span><b class="pick-name">${esc(m.name)}</b>
       ${m.mainHave ? `<span class="main-ok">✓ Main: ${esc(m.main)}</span>` : `<span class="shop-for">🛒 Buy ${esc(m.main)}</span>`}
       <span class="pick-have">Have ${m.ingredients.filter(i => i.have).length} of ${m.ingredients.length}${m.buy.length ? ` · Buy: ${esc(m.buy.slice(0, 3).join(' + '))}` : ''}</span>
-      ${m.swaps[0] ? `<span class="muted small">🔁 ${esc(m.swaps[0])}</span>` : ''}</span></button>`).join('');
-  const nav = c && c.sets.length > 1 ? `<div class="sets ai-sets"><button class="icon-btn" id="ai-prev" ${c.view > 0 ? '' : 'disabled'} aria-label="Previous AI set">‹</button><span>AI set ${c.view + 1} of ${c.sets.length}</span><button class="icon-btn" id="ai-next" ${c.view < c.sets.length - 1 ? '' : 'disabled'} aria-label="Next AI set">›</button></div>` : '';
+      ${m.swaps[0] ? `<span class="muted small">🔁 ${esc(m.swaps[0])}</span>` : ''}</span></button>`;
+  // One list, newest tap first; the latest tap's meals under "New".
+  const older = (c?.sets.slice(0, -1) ?? []).slice().reverse().flat();
+  const cards = lastSet.length ? `${c!.sets.length > 1 ? '<h4 class="ai-h">✨ New</h4>' : ''}${lastSet.map(card).join('')}${older.length ? `<h4 class="ai-h">Earlier</h4>${older.map(card).join('')}` : ''}` : '';
+  const fewer = c && c.full === false && lastSet.length ? `<p class="muted small center">Only ${lastSet.length} good idea${lastSet.length === 1 ? '' : 's'} from what you have in ${esc(colLabel())}${usedUp ? '' : '. Add a few groceries for more'}.</p>` : '';
   body.innerHTML = `<p class="muted small center ai-left">${left ? `${left} of ${AI_PER_DAY} left today` : 'No AI recipes left today'} · shared across all collections</p>
     ${A.loading ? '<div class="ai-loading"><div class="ai-wand">🪄</div><b>Cooking up ideas…</b><p class="muted">Mixing what you have into something tasty</p></div>' : ''}
     ${A.error ? `<div class="warn-box"><p>${esc(A.error)}</p></div>` : ''}
-    ${!A.loading ? nav : ''}
+    ${!A.loading && fewer ? fewer : ''}
+    ${!A.loading ? `<button class="magic small-magic" id="ai-more" ${!left || !enough || usedUp ? 'disabled' : ''}><span class="magic-icon">✨</span><span class="magic-text"><b>${lastSet.length ? 'Make more recipes' : 'Make my recipes'}</b><small>${!enough ? `Not enough ingredients in ${esc(colLabel())}` : usedUp ? `That's all the good ideas for what's in ${esc(colLabel())} right now. Add groceries to get new ones.` : left ? `${left} left today` : 'No more today'}</small></span></button>` : ''}
     ${!A.loading && cards ? `<div class="ai-list">${cards}</div>` : ''}
-    ${!A.loading && c?.low && set.length ? '<p class="muted small center">Not enough ingredients for more ideas. Add a few groceries for more.</p>' : ''}
-    ${!A.loading ? `<button class="magic small-magic" id="ai-more" ${!left || !enough ? 'disabled' : ''}><span class="magic-icon">✨</span><span class="magic-text"><b>${set.length ? 'Make more recipes' : 'Make my recipes'}</b><small>${!enough ? `Not enough ingredients in ${esc(colLabel())}` : left ? `${left} left today` : 'No more today'}</small></span></button>` : ''}
     <p class="muted small center">Made by AI from your groceries. Check allergens and labels yourself.</p>`;
-  const view = async (d: number) => { const cc = aiCol(); if (!cc) return; cc.view = Math.min(cc.sets.length - 1, Math.max(0, cc.view + d)); await db.saveAiDay(A.day); paintAiSheet(); };
-  body.querySelector('#ai-prev')?.addEventListener('click', () => view(-1));
-  body.querySelector('#ai-next')?.addEventListener('click', () => view(1));
   body.querySelector('#ai-more')?.addEventListener('click', () => void startAiRecipes());
-  body.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const cc = aiCol(); const m = cc?.sets[cc.view]?.find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
+  body.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const m = aiCol()?.sets.flat().find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
 }
 /** On the last tap of the day, check first: "Use it for Regular?" */
 async function startAiRecipes() {
@@ -1173,6 +1174,8 @@ async function startAiRecipes() {
   if (A.day.uses >= AI_PER_DAY) return toast('No more AI recipes today');
   if (!hasKey(S.settings)) { A.sheet?.close(); A.sheet = null; toast('Add your AI key in Settings first'); S.tab = 'settings'; render(); return; }
   if (chefPantry().length < MIN_TYPES) { A.error = `Not enough ingredients in ${colLabel()} yet. Add a few groceries first.`; if (A.sheet) paintAiSheet(); else render(); return; }
+  const cc = aiCol();
+  if (cc && cc.full === false && cc.sig === pantrySig(chefPantry())) { openAiSheet(); return; } // all good ideas already made for these groceries
   if (A.day.uses === AI_PER_DAY - 1) {
     const s = sheet(`<p>This is your last AI try today. Use it for <b>${esc(colLabel())}</b>?</p>
       <div class="sheet-foot"><button class="btn ghost" data-close>Not now</button><button class="btn primary" id="ai-last">Yes, make recipes</button></div>`, { title: 'Last AI try today' });
@@ -1185,7 +1188,7 @@ async function startAiRecipes() {
 async function makeAiRecipes() {
   const col = R.col;
   const pantry = chefPantry();
-  const count = mealCount(pantry.length);
+  const count = AI_TARGET;
   A.loading = true; A.error = ''; paintAiSheet();
   const prev = A.day.byCol[col];
   const ask = async () => {
@@ -1201,7 +1204,8 @@ async function makeAiRecipes() {
     for (let attempt = 0; attempt < 2 && !meals.length; attempt++) { try { meals = await ask(); } catch (e) { if (attempt === 1) throw e; } }
     if (!meals.length) throw new Error('no meals');
     const sets = [...(prev?.sets ?? []), meals];
-    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, byCol: { ...A.day.byCol, [col]: { sets, view: sets.length - 1, low: lowPantry(pantry.length) } } };
+    const full = meals.length >= AI_TARGET;
+    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, byCol: { ...A.day.byCol, [col]: { sets, view: sets.length - 1, full, ...(full ? {} : { sig: pantrySig(pantry) }) } } };
     await db.saveAiDay(A.day);
   } catch {
     A.error = !navigator.onLine ? "You're offline. AI recipes need the internet." : 'Something went wrong. Please try again. (This didn\'t use a try.)';
@@ -1920,6 +1924,7 @@ function settingsView() {
         <button class="icon-btn" data-editcol="${esc(c.id)}" aria-label="Rename ${esc(c.name)}">✎</button>
         ${c.id === db.REGULAR_ID ? '<span class="icon-btn" aria-hidden="true"></span>' : `<button class="icon-btn" data-delcol="${esc(c.id)}" aria-label="Delete ${esc(c.name)}">✕</button>`}</span></li>`).join('')}</ul>
       <button class="btn tonal" id="s-addcol">＋ New collection</button>
+      <button class="btn ghost" id="s-ai-reset">Reset today's AI tries (testing)</button>
     </section>
     ${S.customTypes.length ? `<section class="panel"><h3>Your types</h3>
       <ul class="plain cats">${S.customTypes.map(t => `<li><span>⭐ ${esc(t.name)} <small class="muted">${esc(catOf(t.group).name)}${t.worksLike ? ` · works like ${esc(typeById(t.worksLike)?.name ?? '')}` : ''}</small></span>
@@ -1960,6 +1965,7 @@ function bindSettings() {
     for (const i of S.items.filter(i => i.typeId === t.id)) { i.typeId = ''; i.typeBy = 'user'; await db.put('items', i); }
     S.customTypes = S.customTypes.filter(x => x.id !== t.id); await db.saveCustomTypes(S.customTypes); render();
   });
+  $('#s-ai-reset').onclick = async () => { A.day = await db.getAiDay(todayISO()); A.day.uses = 0; await db.saveAiDay(A.day); toast(`AI tries reset: ${AI_PER_DAY} of ${AI_PER_DAY} left today`); };
   $<HTMLInputElement>('#s-mealdb').addEventListener('change', async e => { st.mealdbKey = (e.target as HTMLInputElement).value.trim(); await save(); toast('Recipe key saved on this phone'); void ensureRecipes(true); });
   $('#s-ai-scan')?.addEventListener('change', async e => { st.useAiScan = (e.target as HTMLInputElement).checked; await save(); toast(st.useAiScan ? 'AI backup for expiry and receipt scans is on' : 'Expiry and receipt scans stay on your phone'); });
   $('#s-test').onclick = async () => {
