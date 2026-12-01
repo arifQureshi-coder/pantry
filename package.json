@@ -10,7 +10,8 @@
     "test:dates": "node --experimental-strip-types scripts/test-dates.ts",
     "test:receipt": "node --experimental-strip-types scripts/test-receipt-date.ts",
     "test:ocr": "node scripts/test-ocr.mjs",
-    "test:receipt-parse": "node --experimental-strip-types scripts/test-receipt-parse.ts"
+    "test:receipt-parse": "node --experimental-strip-types scripts/test-receipt-parse.ts",
+    "test:recipes": "node --experimental-strip-types scripts/test-recipes.ts"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

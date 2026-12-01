@@ -203,3 +203,24 @@ Return JSON only: {"items":[{"name":string,"categoryId":string}]}`);
   }
   return out;
 }
+
+/**
+ * Optional: for items the built-in list couldn't map, ask the AI which plain ingredient each one is.
+ * Answers must come from the given list; anything else is ignored. Keys are lower-case product names.
+ */
+export async function suggestIngredients(s: Settings, names: string[], options: string[]): Promise<Record<string, string>> {
+  const list = [...new Set(names.map(n => n.trim()).filter(Boolean))].slice(0, 12);
+  if (!list.length) return {};
+  const j = await askAI(s, `For each grocery product, pick the plain cooking ingredient it is, from this list only: ${options.join(', ')}.
+Use "" if none fits (not food, a snack, a drink or a ready meal).
+Products:\n${list.map((n, i) => `${i + 1}. ${n}`).join('\n')}
+Return JSON only: {"items":[{"name":string,"ingredient":string}]}`);
+  const ok = new Set(options);
+  const out: Record<string, string> = {};
+  for (const x of (j.items ?? [])) {
+    const name = String(x?.name ?? '').trim().toLowerCase();
+    const ing = String(x?.ingredient ?? '').trim().toLowerCase();
+    if (name && ok.has(ing)) out[name] = ing;
+  }
+  return out;
+}

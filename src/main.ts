@@ -4,14 +4,17 @@ import * as db from './db';
 import { guessCategory, defaultLocation, ICON_CHOICES } from './categories';
 import { daysUntil, formatDate, parseExpiry } from './dates';
 import { lookupBarcode } from './off';
-import { askAI, extractReceipt, readExpiry, suggestCategory, suggestCategories, fileToJpeg, hasKey } from './ai';
+import { askAI, extractReceipt, readExpiry, suggestCategory, suggestCategories, suggestIngredients, fileToJpeg, hasKey } from './ai';
+import { mapIngredient, fixKey, norm as normIngredient, INGREDIENT_NAMES } from './ingredients';
+import { isBasic } from './ingredients';
+import { pickCards, regionName, splitSteps, fetchAllMeals, haveIngredient, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
 import { ocrExpiry, ocrReceiptPhotos } from './ocr';
 import { parseReceiptParts, receiptTotalCheck, shouldFallbackToAi } from './receipt';
 // Camera/barcode code (~400 KB) is loaded only when first needed.
 const scanner = () => import('./scanner');
 
 // ---------- state ----------
-type Tab = 'items' | 'shopping' | 'stats' | 'settings';
+type Tab = 'items' | 'shopping' | 'stats' | 'settings' | 'picks';
 type StatusFilter = 'all' | 'soon' | 'expired' | 'fresh' | 'none' | 'attention' | 'noexpiry';
 /** Two home views: Grid (default) and List (grouped by category, headers folded until tapped). */
 type ItemsView = 'grid' | 'list';
@@ -29,6 +32,7 @@ const S = {
   settings: db.DEFAULT_SETTINGS as Settings,
   shopCol: 'all' as string, q: '', cat: 'all', loc: 'all' as 'all' | Location, sort: 'expiry' as 'expiry' | 'name' | 'added', view: 'grid' as ItemsView,
   status: 'all' as StatusFilter,
+  ingFixes: {} as Record<string, string>,
 };
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -74,6 +78,9 @@ async function load() {
   [S.items, S.shop, S.events, S.settings, S.purchases] = await Promise.all([db.getAll<Item>('items'), db.getAll<ShopItem>('shopping'), db.getAll<WasteEvent>('events'), db.getSettings(), db.getAll<Purchase>('purchases')]);
   S.view = isItemsView(S.settings.homeView) ? S.settings.homeView : 'grid';
   for (const i of S.items) if (!i.collectionId) i.collectionId = db.REGULAR_ID;
+  S.ingFixes = await db.getIngredientFixes();
+  // Items restored from an older backup have no ingredient yet: map them once.
+  for (const i of S.items) if (i.ingredient === undefined) { i.ingredient = mapIngredient(i.name, S.ingFixes, undefined, i.categoryId); i.ingredientBy = 'auto'; await db.put('items', i); }
 }
 
 // ---------- expiry helpers ----------
@@ -214,7 +221,7 @@ function busy(msg: string) {
 function render() {
   const app = $('#app');
   app.innerHTML = `
-    <main class="page">${S.tab === 'items' ? itemsView() : S.tab === 'shopping' ? shoppingView() : S.tab === 'stats' ? statsView() : settingsView()}</main>
+    <main class="page">${S.tab === 'items' ? itemsView() : S.tab === 'shopping' ? shoppingView() : S.tab === 'stats' ? statsView() : S.tab === 'picks' ? picksView() : settingsView()}</main>
     <nav class="tabbar">
       ${tabBtn('items', '🏠', 'Items')}${tabBtn('shopping', '🛒', 'List', S.shop.filter(s => !s.done).length)}
       <button class="fab" id="fab" aria-label="Add item">＋</button>
@@ -222,7 +229,7 @@ function render() {
     </nav>`;
   app.querySelectorAll<HTMLElement>('[data-tab]').forEach(b => b.onclick = () => { S.tab = b.dataset.tab as Tab; if (S.tab !== 'items') { selecting = false; selected.clear(); } render(); window.scrollTo(0, 0); });
   $('#fab').onclick = addMenu;
-  ({ items: bindItems, shopping: bindShopping, stats: bindStats, settings: bindSettings })[S.tab]();
+  ({ items: bindItems, shopping: bindShopping, stats: bindStats, settings: bindSettings, picks: bindPicks })[S.tab]();
 }
 const tabBtn = (t: Tab, icon: string, label: string, badge = 0) =>
   `<button class="tab ${S.tab === t ? 'on' : ''}" data-tab="${t}"><span class="ti">${icon}${badge ? `<b class="badge">${badge}</b>` : ''}</span><span>${label}</span></button>`;
@@ -241,6 +248,7 @@ function itemsView() {
         <span>📅</span><span><b>${check.length} date${check.length > 1 ? 's' : ''} to check</b><br><small>${esc(check.slice(0, 3).map(i => i.name).join(', '))}${check.length > 3 ? '…' : ''}</small></span><span>›</span></button>` : ''; })()}
     ${soon.length ? `<button class="banner ${soon.some(i => freshness(i) === 'expired') ? 'red' : ''}" id="soon">
         <span>⏰</span><span><b>${soon.length} item${soon.length > 1 ? 's' : ''} expiring soon</b><br><small>${esc(soon.slice(0, 3).map(i => i.name).join(', '))}${soon.length > 3 ? '…' : ''}</small></span><span>›</span></button>` : ''}
+    <div id="picks-banner">${picksBannerHtml()}</div>
     <div class="search"><span>🔎</span><input id="q" type="search" placeholder="Search pantry and shopping list" value="${esc(S.q)}" autocomplete="off"></div>
     <div class="row-between">
       <div class="tb-left"><button class="btn-filter ${n ? 'on' : ''}" id="filter-btn" aria-label="${n ? `Filter, ${n} active` : 'Filter'}">Filter${n ? `<b class="fbadge">${n}</b>` : ''}</button>
@@ -461,6 +469,7 @@ function filtered() {
   return list.sort(by[S.sort]);
 }
 function bindItems() {
+  bindPicksBanner();
   const q = $<HTMLInputElement>('#q');
   // Only re-render the results while typing so the iOS keyboard stays open.
   q?.addEventListener('input', () => { S.q = q.value; $('#results').innerHTML = resultsHtml(); bindResults(); });
@@ -612,7 +621,9 @@ async function barcodeFlow() {
   const name = p ? [p.name, p.quantity].filter(Boolean).join(' ') : '';
   const catId = name ? catKey(guessCategory(`${name} ${p?.categoriesText ?? ''}`)) : 'other';
   const paid = lastPaid({ barcode: code, name });
-  editItem(null, { name, brand: p?.brand, image: p?.image, barcode: code, categoryId: catId, location: defaultLocation(catId), price: paid }, true, 'barcode');
+  // Open Food Facts' generic name ("Minced beef") is a better guide to the ingredient than a brand name, unless the user fixed this product before.
+  const fromGeneric = p?.generic && !(fixKey(name) in S.ingFixes) ? mapIngredient(name, S.ingFixes, p.generic, catId) : undefined;
+  editItem(null, { name, brand: p?.brand, image: p?.image, barcode: code, categoryId: catId, location: defaultLocation(catId), price: paid, ...(fromGeneric ? { ingredient: fromGeneric, ingredientBy: 'auto' as const } : {}) }, true, 'barcode');
 }
 
 const MAX_RECEIPT_PARTS = 6;
@@ -623,7 +634,7 @@ function collectReceiptParts(initial: Blob[]): Promise<Blob[] | null> {
   const revoke = () => { for (const u of urls) URL.revokeObjectURL(u); urls.length = 0; };
   return new Promise(resolve => {
     let settled = false;
-    const s = sheet(`<p class="muted">Long receipts: photograph from top to bottom, overlapping slightly. Up to ${MAX_RECEIPT_PARTS} parts.</p>
+    const s = sheet(`<p class="muted receipt-tip">💡 Long receipt? Take 2–3 close-ups (top, middle, bottom) for better results. One photo is fine for a short one. Up to ${MAX_RECEIPT_PARTS} parts.</p>
       <div id="rp-body"></div>
       <div class="sheet-foot" id="rp-foot"></div>`, { title: 'Receipt photos', full: true, beforeClose: () => { finish(null); return true; } });
     const finish = (v: Blob[] | null) => {
@@ -665,7 +676,7 @@ function collectReceiptParts(initial: Blob[]): Promise<Blob[] | null> {
 }
 
 async function receiptFlow() {
-  const first = await (await scanner()).capturePhoto('Scan receipt', 'Photograph the top of the receipt, flat and well lit. You can add more parts next.');
+  const first = await (await scanner()).capturePhoto('Scan receipt', 'Flat and well lit. Long receipt? Take 2–3 close-ups (top, middle, bottom) for better results.');
   if (!first) return;
   const parts = await collectReceiptParts([first]);
   if (!parts?.length) return;
@@ -720,7 +731,7 @@ async function receiptFlow() {
     <div class="sheet-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="rv-add">Add items</button></div>`, { full: true, title: 'Review receipt' });
   bindCollectionSelect($<HTMLSelectElement>('#rv-col', s.el));
   $('#rv-add', s.el).onclick = async () => {
-    let n = 0;
+    let n = 0; const added: Item[] = [];
     const collectionId = pickedCollection($<HTMLSelectElement>('#rv-col', s.el).value);
     const boughtOn = $<HTMLInputElement>('#rv-date', s.el).value || undefined;
     for (const li of s.el.querySelectorAll<HTMLElement>('.review li')) {
@@ -731,12 +742,13 @@ async function receiptFlow() {
       const linePrice = parseMoney($<HTMLInputElement>('.rv-price', li).value);
       const price = linePrice != null ? Math.round(linePrice / quantity * 100) / 100 : undefined;
       const it: Item = { ...blank(), name, categoryId, location: defaultLocation(categoryId), quantity, price, collectionId, boughtOn };
-      await saveItem(it);
+      await saveItem(it); added.push(it);
       void db.rememberReceiptCat(name, categoryId);
       if (price) await recordPurchase(it, quantity, price, purchaseTime(boughtOn), linePrice);
       n++;
     }
     s.close(); S.tab = 'items'; render(); toast(`Added ${n} item${n === 1 ? '' : 's'} to ${colOf(collectionId).name}. Tap one to add its expiry.`);
+    void aiIngredients(added);
   };
 }
 
@@ -797,6 +809,11 @@ async function saveItem(i: Item) {
   const prevCat = prev?.categoryId;
   const prevCol = prev ? colId(prev) : undefined;
   if (!i.collectionId) i.collectionId = db.REGULAR_ID;
+  // Recipe ingredient: worked out once when added, and again only if the item is renamed (a user's own choice stays).
+  const renamed = !!prev && prev.name.trim().toLowerCase() !== i.name.trim().toLowerCase();
+  if (i.ingredient === undefined || (renamed && i.ingredientBy !== 'user' && i.ingredient === prev!.ingredient)) {
+    i.ingredient = mapIngredient(i.name, S.ingFixes, undefined, i.categoryId); i.ingredientBy = 'auto';
+  }
   await db.put('items', i);
   const k = S.items.findIndex(x => x.id === i.id);
   if (k >= 0) S.items[k] = i; else S.items.push(i);
@@ -900,6 +917,144 @@ function openCategorySheet(selectedId: string, onPick: (id: string) => void) {
 }
 
 // ---------- item editor ----------
+// ---------- Pantry Picks: "what can I cook today?" ----------
+const R = {
+  meals: null as Meal[] | null, fetchedAt: 0, loading: false, error: '',
+  day: { date: '', shuffles: 0, offset: 0 } as db.PicksDay,
+  memo: { key: '', cards: [] as Scored[] },
+};
+const RECIPES_MAX_AGE = 7 * 864e5;
+const pantryIngredients = (): PantryIng[] => active().filter(i => i.ingredient).map(i => ({ ingredient: i.ingredient!, expiring: freshness(i) === 'soon', name: i.name }));
+/** Today's cards. Worked out again only when the pantry, the recipes or the shuffle change. */
+function todaysCards(): Scored[] {
+  if (!R.meals) return [];
+  const pantry = pantryIngredients();
+  const key = `${R.fetchedAt}|${R.day.offset}|${pantry.map(p => `${p.ingredient}:${p.expiring ? 1 : 0}:${p.name}`).sort().join(',')}`;
+  if (R.memo.key !== key) R.memo = { key, cards: pickCards(R.meals, pantry, R.day.offset) };
+  return R.memo.cards;
+}
+async function loadPicksState() {
+  const c = await db.getRecipeCache();
+  if (c) { R.meals = c.meals; R.fetchedAt = c.fetchedAt; }
+  R.day = await db.getPicksDay(todayISO());
+}
+/** Recipes are loaded once and kept on the phone; refreshed weekly when online. */
+async function ensureRecipes(force = false) {
+  if (R.loading) return;
+  const fresh = R.meals && Date.now() - R.fetchedAt < RECIPES_MAX_AGE;
+  if (!force && (fresh || (R.meals && !navigator.onLine))) return;
+  R.loading = true; R.error = ''; repaintPicks();
+  try {
+    const meals = await fetchAllMeals(S.settings.mealdbKey ?? '');
+    R.meals = meals; R.fetchedAt = Date.now();
+    await db.saveRecipeCache({ fetchedAt: R.fetchedAt, meals });
+  } catch (e: any) {
+    R.error = !navigator.onLine ? "You're offline. Recipes load the first time you're online." : (e?.message || "Recipes didn't load");
+  } finally { R.loading = false; repaintPicks(); }
+}
+function repaintPicks() { if (S.tab === 'items') paintPicksBanner(); else if (S.tab === 'picks') render(); }
+function paintPicksBanner() { const el = document.getElementById('picks-banner'); if (el) { el.innerHTML = picksBannerHtml(); bindPicksBanner(); } }
+function picksBannerHtml() {
+  if (!active().length) return '';
+  let line: string;
+  if (!R.meals) line = R.loading ? 'Finding ideas from what you have…' : 'Ideas from what you have';
+  else {
+    const cards = todaysCards();
+    const expiring = new Set(cards.flatMap(c => c.rescue)).size;
+    line = cards.length ? `${cards.length} idea${cards.length === 1 ? '' : 's'} from what you have${expiring ? ` · ${expiring} expiring soon` : ''}` : 'No strong matches right now';
+  }
+  return `<button class="banner picks" id="picks-open"><span>🍳</span><span><b>What to cook today?</b><br><small>${esc(line)}</small></span><span>›</span></button>`;
+}
+function bindPicksBanner() { $('#picks-open')?.addEventListener('click', () => { S.tab = 'picks'; render(); window.scrollTo(0, 0); }); }
+
+function picksView() {
+  const cards = todaysCards();
+  const left = Math.max(0, MAX_SHUFFLES - R.day.shuffles);
+  let body: string;
+  if (!R.meals && R.loading) body = '<div class="empty"><div class="spinner"></div><p>Loading recipes… This happens once; after that they work offline.</p></div>';
+  else if (!R.meals) body = `<div class="empty"><div class="empty-icon">🍳</div><h3>Recipes didn't load</h3><p>${esc(R.error || 'Connect to the internet to load recipes the first time.')}</p><button class="btn tonal" id="pk-retry">Try again</button></div>`;
+  else if (!cards.length) body = `<div class="empty"><div class="empty-icon">🥕</div><h3>No strong matches right now</h3><p>Ideas show when you have at least 60% of a recipe's ingredients. Add a few more groceries, or check the Ingredient on your items.</p></div>`;
+  else body = `<div class="picks-grid">${cards.map(c => `<button class="pick" data-meal="${esc(c.meal.id)}">
+      <img src="${esc(c.meal.thumb)}" alt="" loading="lazy">
+      <span class="pick-body"><span class="pick-region">${esc(regionName(c.region))}</span><b class="pick-name">${esc(c.meal.name)}</b>
+      <span class="pick-have">Have ${c.have} of ${c.total}</span>${c.rescue.length ? `<span class="rescue">⏰ Uses ${c.rescue.length} expiring</span>` : ''}</span></button>`).join('')}</div>
+    ${cards.length < 4 ? '<p class="muted center">Only good matches are shown (60% or more of the ingredients).</p>' : ''}
+    <button class="btn tonal shuffle" id="pk-shuffle" ${left ? '' : 'disabled'}>🔀 ${left ? `Shuffle (${left} left today)` : 'No shuffles left today'}</button>`;
+  return `<header class="hdr"><button class="sheet-back hdr-back" id="pk-back" aria-label="Back">←</button><h1>Pantry Picks</h1></header>
+    <p class="muted">What can you cook today with what you have?</p>
+    ${body}
+    ${R.error && R.meals ? `<p class="muted center">${esc(R.error)}</p>` : ''}
+    <p class="muted center small">Recipes from TheMealDB</p>`;
+}
+function bindPicks() {
+  $('#pk-back').onclick = () => { S.tab = 'items'; render(); window.scrollTo(0, 0); };
+  $('#pk-retry')?.addEventListener('click', () => ensureRecipes(true));
+  $('#pk-shuffle')?.addEventListener('click', async () => {
+    if (R.day.shuffles >= MAX_SHUFFLES) return;
+    R.day = { ...R.day, shuffles: R.day.shuffles + 1, offset: R.day.offset + 1 };
+    await db.savePicksDay(R.day); render();
+  });
+  document.querySelectorAll<HTMLElement>('[data-meal]').forEach(b => b.onclick = () => { const c = todaysCards().find(x => x.meal.id === b.dataset.meal); if (c) openRecipe(c); });
+  void ensureRecipes();
+}
+function openRecipe(c: Scored) {
+  const pantry = pantryIngredients();
+  const rows = c.meal.ingredients.map(i => {
+    const basic = isBasic(i.name);
+    const hit = basic ? undefined : haveIngredient(i.name, pantry);
+    return `<li class="${basic ? 'basic' : hit ? 'have' : 'need'}"><span class="tick">${basic ? '·' : hit ? '✓' : '○'}</span><span>${esc(i.name)}${i.measure ? ` <small class="muted">${esc(i.measure)}</small>` : ''}${hit?.expiring ? ' <small class="rescue">expiring</small>' : ''}</span></li>`;
+  }).join('');
+  const missing = c.missing;
+  const s = sheet(`<img class="recipe-img" src="${esc(c.meal.thumb)}" alt="">
+    <p class="muted">${esc(regionName(c.region))} · ${esc(c.meal.area)} · Have ${c.have} of ${c.total}${c.rescue.length ? ` · uses ${esc(c.rescue.join(', '))}` : ''}</p>
+    <h3>Ingredients</h3><ul class="plain recipe-ings">${rows}</ul>
+    <p class="muted small">Salt, pepper, oil and water aren't counted.</p>
+    <h3>Steps</h3><ol class="recipe-steps">${splitSteps(c.meal.steps).map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+    <div class="sheet-foot"><button class="btn ghost" data-close>Close</button><button class="btn primary" id="rc-add" ${missing.length ? '' : 'disabled'}>${missing.length ? `Add missing to list (${missing.length})` : 'You have everything'}</button></div>`, { full: true, title: c.meal.name });
+  $('#rc-add', s.el).onclick = async () => {
+    let n = 0;
+    for (const name of missing) {
+      if (S.shop.some(x => !x.done && x.name.trim().toLowerCase() === name.trim().toLowerCase())) continue;
+      const si: ShopItem = { id: db.uid(), name, done: false, addedAt: Date.now(), collectionId: db.REGULAR_ID };
+      await db.put('shopping', si); S.shop.push(si); n++;
+    }
+    s.close(); render();
+    toast(n ? `Added ${n} to your shopping list` : 'Already on your shopping list');
+  };
+}
+
+// ---------- recipe ingredients ----------
+function ingredientNote(it: Item) {
+  if (it.ingredient === '') return 'Not used for recipes. Type one to use it.';
+  if (it.ingredientBy === 'user') return 'Your choice.';
+  if (it.ingredientBy === 'ai') return 'Suggested by AI. Change it if it\'s wrong.';
+  return 'Worked out from the name. Change it if it\'s wrong.';
+}
+/** The user's fix is remembered for this product name, like learned receipt categories. */
+async function rememberIngredient(name: string, ingredient: string) {
+  const key = fixKey(name);
+  if (!key || S.ingFixes[key] === ingredient) return;
+  S.ingFixes[key] = ingredient;
+  await db.saveIngredientFixes(S.ingFixes);
+}
+/** Optional: items the built-in list couldn't map get one AI suggestion (only with the AI toggle on and a key). */
+async function aiIngredients(items: Item[]) {
+  if (S.settings.useAiScan === false || !hasKey(S.settings)) return;
+  const todo = items.filter(i => i.ingredient === '' && i.ingredientBy === 'auto' && i.categoryId !== 'household' && !(fixKey(i.name) in S.ingFixes));
+  if (!todo.length) return;
+  try {
+    const sug = await suggestIngredients(S.settings, todo.map(i => i.name), INGREDIENT_NAMES);
+    let changed = false;
+    for (const i of todo) {
+      const ing = sug[i.name.trim().toLowerCase()];
+      const live = S.items.find(x => x.id === i.id);
+      if (!ing || !live || live.ingredient !== '' || live.ingredientBy !== 'auto') continue;
+      live.ingredient = ing; live.ingredientBy = 'ai'; await db.put('items', live); changed = true;
+    }
+    if (changed && S.tab === 'items') paintPicksBanner();
+  } catch { /* stays "not used for recipes" */ }
+}
+
 function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = false, nextAdd: 'barcode' | 'menu' | 'none' | null = null) {
   const it: Item = existing ? { ...existing } : { ...blank(), ...prefill };
   let catTouched = !!existing || (!!prefill.categoryId && !autoCat);
@@ -914,6 +1069,9 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
       <label class="toggle"><input type="checkbox" id="e-noexp" ${it.noExpiry ? 'checked' : ''}> No expiry</label>
       <small class="muted" id="e-exp-note">${expiryNote(it)}</small></div>
     <div class="field"><span>Category <small class="muted" id="e-cat-ai"></small></span><div class="cat-pick" id="e-cats"></div></div>
+    <label class="field"><span>Ingredient <small class="muted">for recipes</small></span><input id="e-ing" list="ing-list" value="${esc(it.ingredient ?? '')}" placeholder="Not used for recipes" autocomplete="off" autocapitalize="none">
+      <datalist id="ing-list">${INGREDIENT_NAMES.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <small class="muted" id="e-ing-note">${ingredientNote(it)}</small></label>
     <div class="field"><span>Stored in</span><div class="seg" id="e-loc">${(['Fridge', 'Freezer', 'Pantry'] as Location[]).map(l => `<button data-l="${l}" class="${it.location === l ? 'on' : ''}">${{ Fridge: '❄️', Freezer: '🧊', Pantry: '🗄️' }[l]} ${l}</button>`).join('')}</div></div>
     <div class="two">
       <div class="field"><span>Quantity</span><div class="stepper"><button data-q="-1">−</button><input id="e-qty" type="number" min="1" inputmode="numeric" value="${it.quantity}"><button data-q="1">＋</button></div></div>
@@ -1000,6 +1158,15 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     } catch { $('#e-cat-ai', el).textContent = ''; }
   };
   $('#e-name', el).addEventListener('change', autoCategorise);
+  // Ingredient follows the name until the user picks one themselves.
+  let ingTouched = false;
+  const ingInput = $<HTMLInputElement>('#e-ing', el);
+  if (it.ingredient === undefined) ingInput.value = mapIngredient(it.name, S.ingFixes, undefined, it.categoryId);
+  ingInput.addEventListener('input', () => { ingTouched = true; $('#e-ing-note', el).textContent = ingInput.value.trim() ? 'Your choice. Remembered for this product.' : 'Not used for recipes. Remembered for this product.'; });
+  $('#e-name', el).addEventListener('change', () => {
+    if (ingTouched) return;
+    ingInput.value = mapIngredient($<HTMLInputElement>('#e-name', el).value, S.ingFixes, undefined, it.categoryId);
+  });
   if (autoCat) autoCategorise();
   if (!existing) maybeSuggestNoExpiry(it.categoryId);
   $('#e-exp', el).addEventListener('change', () => {
@@ -1033,6 +1200,9 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     it.brand = $<HTMLInputElement>('#e-brand', el).value.trim() || undefined;
     it.collectionId = pickedCollection($<HTMLSelectElement>('#e-col', el).value);
     it.boughtOn = $<HTMLInputElement>('#e-bought', el).value || undefined;
+    const ing = normIngredient(ingInput.value);
+    if (ingTouched) { it.ingredient = ing; it.ingredientBy = 'user'; }
+    else if (!existing || existing.name.trim().toLowerCase() !== it.name.toLowerCase()) { it.ingredient = ing; it.ingredientBy = it.ingredientBy === 'ai' && ing === existing?.ingredient ? 'ai' : 'auto'; }
   };
   $('#e-scan', el).onclick = async () => {
     readForm();
@@ -1050,6 +1220,8 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     const added = existing ? Math.max(0, it.quantity - existing.quantity) : it.quantity;
     if (it.noExpiry) { it.expiry = undefined; it.expiryMonthOnly = undefined; it.expiryRaw = undefined; it.expiryStatus = undefined; await cancelExpiryJobs(it.id); }
     await saveItem(it);
+    if (ingTouched) await rememberIngredient(it.name, it.ingredient ?? '');
+    else if (!existing && it.ingredient === '') void aiIngredients([it]);
     if (it.price && added) await recordPurchase(it, added, it.price, existing ? Date.now() : purchaseTime(it.boughtOn));
     s.close(); S.tab = 'items';
     if (!existing) await afterNewItem(it, nextAdd ?? 'menu', it.expiryStatus === 'reading');
@@ -1485,6 +1657,10 @@ function settingsView() {
       <label class="toggle"><input type="checkbox" id="s-ai-scan" ${st.useAiScan !== false ? 'checked' : ''}> Use AI for scanning</label>
       <p class="muted">Expiry photos and receipts are read on your phone first (works offline after the first scan). If a date can't be read, or a receipt looks incomplete, and this is on, your AI key is used as a backup.</p>
     </section>
+    <section class="panel"><h3>Recipes (Pantry Picks)</h3>
+      <label class="field"><span>TheMealDB key</span><input id="s-mealdb" type="password" autocomplete="off" placeholder="Optional" value="${esc(st.mealdbKey ?? '')}"></label>
+      <p class="muted">Leave empty to use TheMealDB's free test key. 🔒 Your key is saved only on this phone and is never included in backups.</p>
+    </section>
     <section class="panel"><h3>Reminders</h3>
       <label class="field"><span>Warn me this many days before expiry</span><div class="stepper"><button data-d="-1">−</button><input id="s-days" type="number" min="0" max="30" value="${st.leadDays}"><button data-d="1">＋</button></div></label>
       <p class="muted">Notifications: <b>${({ granted: 'On', denied: 'Blocked (turn on in iPhone Settings › Notifications › Pantry)', default: 'Off', unsupported: 'Not available here. Open the app from your Home Screen.' } as Record<string, string>)[notif]}</b>. They appear when you open the app. On iPhone this needs iOS 16.4+ and the app added to your Home Screen.</p>
@@ -1515,6 +1691,7 @@ function bindSettings() {
   document.querySelectorAll<HTMLElement>('[data-p]').forEach(b => b.onclick = async () => { st.provider = b.dataset.p as any; await save(); render(); });
   $<HTMLInputElement>('#s-key').addEventListener('change', async e => { const v = (e.target as HTMLInputElement).value.trim(); if (st.provider === 'gemini') st.geminiKey = v; else st.openaiKey = v; await save(); toast('Key saved on this phone'); });
   $<HTMLInputElement>('#s-model').addEventListener('change', async e => { const v = (e.target as HTMLInputElement).value.trim(); if (st.provider === 'gemini') st.geminiModel = v; else st.openaiModel = v || 'gpt-4o-mini'; await save(); });
+  $<HTMLInputElement>('#s-mealdb').addEventListener('change', async e => { st.mealdbKey = (e.target as HTMLInputElement).value.trim(); await save(); toast('Recipe key saved on this phone'); void ensureRecipes(true); });
   $('#s-ai-scan')?.addEventListener('change', async e => { st.useAiScan = (e.target as HTMLInputElement).checked; await save(); toast(st.useAiScan ? 'AI backup for expiry and receipt scans is on' : 'Expiry and receipt scans stay on your phone'); });
   $('#s-test').onclick = async () => {
     const k = $<HTMLInputElement>('#s-key').value.trim(); if (st.provider === 'gemini') st.geminiKey = k; else st.openaiKey = k; await save();
@@ -1578,14 +1755,16 @@ async function checkReminders(force = false) {
   const params = new URLSearchParams(location.search);
   if (params.has('demo') && !S.items.length) await seedDemo();
   await resumeExpiryJobs();
+  await loadPicksState();
   const shot = params.get('shot');
   if (shot === 'reading' || shot === 'dates') await seedShot(shot);
   render();
   if (shot === 'receipt-parts') void showReceiptPartsShot();
   checkReminders();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { render(); checkReminders(); } });
+  document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible') { if (R.day.date !== todayISO()) R.day = await db.getPicksDay(todayISO()); render(); checkReminders(); } });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   setTimeout(() => scanner().catch(() => {}), 3000); // warm the cache so scanning works offline
+  setTimeout(() => { if (active().length) void ensureRecipes(); }, 1500); // recipes for the "What to cook today?" banner
 })();
 
 /** ?demo in the URL fills an empty app with sample items (used for screenshots). */

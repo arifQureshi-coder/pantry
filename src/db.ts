@@ -1,10 +1,11 @@
 import type { Item, Category, Collection, ShopItem, Settings, WasteEvent, Purchase } from './types';
 import { PRESET_CATEGORIES } from './categories';
+import { mapIngredient } from './ingredients';
 
 /** Tiny promise wrapper around IndexedDB. Everything lives on this device only. */
 const DB_NAME = 'pantry';
 const STORES = ['items', 'categories', 'shopping', 'events', 'kv', 'expiryJobs', 'purchases', 'collections'] as const;
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 export const REGULAR_ID = 'regular';
 export const REGULAR: Collection = { id: REGULAR_ID, name: 'Regular', builtin: true, createdAt: 0 };
 type StoreName = typeof STORES[number];
@@ -26,7 +27,9 @@ function open(): Promise<IDBDatabase> {
             tx.objectStore(name).openCursor().onsuccess = ev => {
               const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
               if (!cur) return;
-              if (!cur.value.collectionId) cur.update({ ...cur.value, collectionId: REGULAR_ID });
+              // Items also get their v6 recipe ingredient here, in the same write (two cursors on one row would overwrite each other).
+              if (name === 'items') cur.update(withIngredient({ ...cur.value, collectionId: cur.value.collectionId || REGULAR_ID }));
+              else if (!cur.value.collectionId) cur.update({ ...cur.value, collectionId: REGULAR_ID });
               cur.continue();
             };
           }
@@ -56,11 +59,24 @@ function open(): Promise<IDBDatabase> {
           }
         };
       }
+      // v6: every pantry item gets its plain recipe ingredient ("WW Beef Mince 500g" → "minced beef"), once. Nothing else changes.
+      // (Databases older than v4 already got it in the v4 step above.)
+      if (e.oldVersion >= 4 && e.oldVersion < 6) {
+        tx.objectStore('items').openCursor().onsuccess = ev => {
+          const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+          if (!cur) return;
+          if ((cur.value as Item).ingredient === undefined) cur.update(withIngredient(cur.value));
+          cur.continue();
+        };
+      }
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
   return dbp;
+}
+function withIngredient(it: Item): Item {
+  return it.ingredient === undefined ? { ...it, ingredient: mapIngredient(it.name ?? '', {}, undefined, it.categoryId), ingredientBy: 'auto' } : it;
 }
 const req = <T>(r: IDBRequest<T>) => new Promise<T>((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 async function store(name: StoreName, mode: IDBTransactionMode = 'readonly') {
@@ -103,10 +119,10 @@ export async function ensureCollections(): Promise<Collection[]> {
 
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
-export interface Backup { app: 'pantry'; version: 1 | 2 | 3; exportedAt: string; items: Item[]; categories: Category[]; collections?: Collection[]; shopping: ShopItem[]; events: WasteEvent[]; purchases?: Purchase[]; settings: Omit<Settings, 'geminiKey' | 'openaiKey'>; }
+export interface Backup { app: 'pantry'; version: 1 | 2 | 3; exportedAt: string; items: Item[]; categories: Category[]; collections?: Collection[]; shopping: ShopItem[]; events: WasteEvent[]; purchases?: Purchase[]; settings: Omit<Settings, 'geminiKey' | 'openaiKey' | 'mealdbKey'>; }
 export async function exportData(): Promise<Backup> {
-  const { geminiKey, openaiKey, ...settings } = await getSettings();
-  void geminiKey; void openaiKey;
+  const { geminiKey, openaiKey, mealdbKey, ...settings } = await getSettings();
+  void geminiKey; void openaiKey; void mealdbKey;
   return { app: 'pantry', version: 3, exportedAt: new Date().toISOString(), items: await getAll('items'), categories: await getAll('categories'), collections: await getAll('collections'), shopping: await getAll('shopping'), events: await getAll('events'), purchases: await getAll('purchases'), settings };
 }
 export async function importData(b: Backup) {
@@ -145,3 +161,25 @@ export async function rememberReceiptCat(name: string, categoryId: string) {
   map[key] = categoryId;
   await put('kv', { key: 'receiptCats', value: map });
 }
+
+/** The user's ingredient fixes: cleaned product name → ingredient ('' = not used for recipes). Lives on this device only. */
+export async function getIngredientFixes(): Promise<Record<string, string>> {
+  const row = await get<{ key: string; value: Record<string, string> }>('kv', 'ingredientFixes');
+  return row?.value && typeof row.value === 'object' ? { ...row.value } : {};
+}
+export async function saveIngredientFixes(map: Record<string, string>) { await put('kv', { key: 'ingredientFixes', value: map }); }
+
+/** Recipes kept on the phone so Pantry Picks works offline. */
+export interface RecipeCache { fetchedAt: number; meals: import('./recipes').Meal[]; }
+export async function getRecipeCache(): Promise<RecipeCache | null> {
+  const row = await get<{ key: string; value: RecipeCache }>('kv', 'recipes');
+  return row?.value && Array.isArray(row.value.meals) ? row.value : null;
+}
+export async function saveRecipeCache(c: RecipeCache) { await put('kv', { key: 'recipes', value: c }); }
+/** Shuffles used today, and how far each region has moved on. */
+export interface PicksDay { date: string; shuffles: number; offset: number; }
+export async function getPicksDay(today: string): Promise<PicksDay> {
+  const row = await get<{ key: string; value: PicksDay }>('kv', 'picksDay');
+  return row?.value?.date === today ? row.value : { date: today, shuffles: 0, offset: 0 };
+}
+export async function savePicksDay(p: PicksDay) { await put('kv', { key: 'picksDay', value: p }); }

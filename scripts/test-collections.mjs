@@ -77,7 +77,7 @@ await makeOldDb(3, {
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 let m = await readDb();
-check(m.version === 5, 'v3 database upgraded to v5', `got ${m.version}`);
+check(m.version === 6, 'v3 database upgraded to v6', `got ${m.version}`);
 check(m.items.length === 2 && m.items.every(i => i.collectionId === 'regular' && !i.boughtOn), 'old items kept, moved to Regular, no bought-on date');
 check(m.purchases.every(p => p.collectionId === 'regular') && m.events.every(e => e.collectionId === 'regular'), 'old spend and waste history moved to Regular');
 check(m.collections.some(c => c.id === 'regular' && c.name === 'Regular'), 'Regular collection exists');
@@ -100,7 +100,7 @@ await makeOldDb(4, {
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 m = await readDb();
-check(m.version === 5 && m.items.length === 1 && m.collections.length === 2, 'v4 database upgraded to v5 with items and collections kept');
+check(m.version === 6 && m.items.length === 1 && m.collections.length === 2, 'v4 database upgraded to v6 with items and collections kept');
 check(m.purchases[0].boughtAt === midday(prevISO) && m.events[0].boughtAt === midday(prevISO), 'v4 records dated by the item\'s bought-on date');
 check(await page.locator('[data-view=grid].on').count() === 1, 'old saved "grouped" view setting now opens on Grid');
 

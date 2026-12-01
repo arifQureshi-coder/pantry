@@ -299,3 +299,26 @@ button.card:active { background: var(--surface-2); }
 @keyframes flash { 0%, 40% { background: color-mix(in srgb, var(--accent) 25%, var(--surface)); } 100% { background: var(--surface); } }
 .shop-group { margin-bottom: 12px; }
 .dup-btn { width: 100%; margin: -6px 0 16px; }
+
+/* ---------- Pantry Picks ---------- */
+.banner.picks { background: var(--accent-soft); color: var(--accent); }
+.hdr-back { margin-left: -10px; margin-right: 4px; }
+.hdr:has(.hdr-back) { justify-content: flex-start; }
+.picks-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+.pick { display: flex; flex-direction: column; text-align: left; background: var(--surface); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); border: 1px solid var(--border); padding: 0; }
+.pick img { width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--surface-2); display: block; }
+.pick-body { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px 10px; }
+.pick-region { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.pick-name { font-size: 15px; line-height: 1.25; color: var(--text); }
+.pick-have { font-size: 13px; color: var(--accent); font-weight: 600; }
+.rescue { font-size: 12px; color: var(--amber); background: var(--amber-bg); border-radius: 999px; padding: 2px 8px; align-self: flex-start; }
+.shuffle { width: 100%; margin: 4px 0 8px; }
+.empty .spinner { margin: 0 auto 12px; border-color: var(--surface-2); border-top-color: var(--accent); }
+.muted.small, small.small { font-size: 12px; }
+.recipe-img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: var(--radius); background: var(--surface-2); }
+.recipe-ings li { display: flex; justify-content: flex-start; gap: 10px; align-items: baseline; padding: 6px 0; min-height: 0; }
+.recipe-ings .tick { width: 18px; flex: none; text-align: center; font-weight: 700; }
+.recipe-ings .have .tick { color: var(--green); }
+.recipe-ings .need .tick { color: var(--muted); }
+.recipe-ings .basic { color: var(--muted); }
+.recipe-steps { padding-left: 22px; } .recipe-steps li { margin: 0 0 10px; line-height: 1.45; }

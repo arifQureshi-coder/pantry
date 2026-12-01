@@ -21,6 +21,8 @@ export interface Item {
   price?: number;        // unit price in AUD
   boughtOn?: string;     // yyyy-mm-dd, optional purchase date
   collectionId?: string; // grocery run / "spree"; missing = Regular
+  ingredient?: string;   // plain recipe ingredient ("minced beef"); '' = not used for recipes; missing = not mapped yet
+  ingredientBy?: 'auto' | 'ai' | 'user'; // who set it: the built-in list, AI, or the user
   addedAt: number;
   status: Status;
   finishedAt?: number;
@@ -43,6 +45,7 @@ export interface Settings {
   view?: 'grouped' | 'list' | 'grid'; // old (v8) setting, no longer read
   homeView?: 'grid' | 'list';
   useAiScan?: boolean;  // default true; when false, expiry photos never call Gemini
+  mealdbKey?: string;   // TheMealDB supporter key; empty = free test key '1'
 }
 
 /** boughtAt: when the groceries were bought (item's bought-on date, else when it was added). Stats periods use it. */
