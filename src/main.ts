@@ -5,8 +5,11 @@ import { guessCategory, defaultLocation, ICON_CHOICES } from './categories';
 import { daysUntil, formatDate, parseExpiry } from './dates';
 import { lookupBarcode } from './off';
 import { askAI, extractReceipt, readExpiry, suggestCategory, suggestCategories, suggestIngredients, fileToJpeg, hasKey } from './ai';
-import { mapIngredients, fixKey, norm as normIngredient, canonical, asList, isBasic, INGREDIENT_NAMES, type Fixes } from './ingredients';
-import { pickCards, cookWith, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
+import { fixKey, canonical, isBasic } from './ingredients';
+import { pickCards, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
+import { FOOD_TYPES, TYPE_SECTIONS, typeById, typeIngredients, guessType, type FoodType } from './foodtypes';
+import { DIETS } from './diets';
+import { chefPrompt, parseChef, AI_PER_DAY, type AiMeal, type ChefPantry } from './aichef';
 import { ocrExpiry, ocrReceiptPhotos } from './ocr';
 import { parseReceiptParts, receiptTotalCheck, shouldFallbackToAi } from './receipt';
 // Camera/barcode code (~400 KB) is loaded only when first needed.
@@ -27,11 +30,11 @@ async function applyView(v: ItemsView) {
 
 const S = {
   tab: 'items' as Tab,
-  items: [] as Item[], cats: [] as Category[], cols: [] as Collection[], col: 'all' as string, shop: [] as ShopItem[], events: [] as WasteEvent[], purchases: [] as Purchase[],
+  items: [] as Item[], cats: [] as Category[], cols: [] as Collection[], col: db.REGULAR_ID as string, shop: [] as ShopItem[], events: [] as WasteEvent[], purchases: [] as Purchase[],
   settings: db.DEFAULT_SETTINGS as Settings,
-  shopCol: 'all' as string, q: '', cat: 'all', loc: 'all' as 'all' | Location, sort: 'expiry' as 'expiry' | 'name' | 'added', view: 'grid' as ItemsView,
+  shopCol: db.REGULAR_ID as string, q: '', cat: 'all', loc: 'all' as 'all' | Location, sort: 'expiry' as 'expiry' | 'name' | 'added', view: 'grid' as ItemsView,
   status: 'all' as StatusFilter,
-  ingFixes: {} as Fixes,
+  typeFixes: {} as Record<string, string>, customTypes: [] as FoodType[],
 };
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
@@ -77,9 +80,10 @@ async function load() {
   [S.items, S.shop, S.events, S.settings, S.purchases] = await Promise.all([db.getAll<Item>('items'), db.getAll<ShopItem>('shopping'), db.getAll<WasteEvent>('events'), db.getSettings(), db.getAll<Purchase>('purchases')]);
   S.view = isItemsView(S.settings.homeView) ? S.settings.homeView : 'grid';
   for (const i of S.items) if (!i.collectionId) i.collectionId = db.REGULAR_ID;
-  S.ingFixes = await db.getIngredientFixes();
-  // Items restored from an older backup have no ingredient yet: map them once.
-  for (const [k, i] of S.items.entries()) if (!Array.isArray(i.ingredients)) { S.items[k] = db.withIngredient(i); await db.put('items', S.items[k]); }
+  [S.typeFixes, S.customTypes] = await Promise.all([db.getTypeFixes(), db.getCustomTypes()]);
+  // Items restored from an older backup have no Type yet: pick one once.
+  const oldFixes = await db.getIngredientFixes();
+  for (const [k, i] of S.items.entries()) if (i.typeId === undefined) { S.items[k] = db.withType(i, oldFixes); await db.put('items', S.items[k]); }
 }
 
 // ---------- expiry helpers ----------
@@ -623,11 +627,12 @@ async function barcodeFlow() {
   }
   if (!p) toast('Product not found. Enter the details.');
   const name = p ? [p.name, p.quantity].filter(Boolean).join(' ') : '';
-  const catId = name ? catKey(guessCategory(`${name} ${p?.categoriesText ?? ''}`)) : 'other';
+  const catId0 = name ? catKey(guessCategory(`${name} ${p?.categoriesText ?? ''}`)) : 'other';
   const paid = lastPaid({ barcode: code, name });
-  // Open Food Facts' generic name ("Minced beef") is a better guide to the ingredient than a brand name, unless the user fixed this product before.
-  const fromGeneric = p?.generic && !(fixKey(name) in S.ingFixes) ? mapIngredients(name, S.ingFixes, p.generic, catId) : undefined;
-  editItem(null, { name, brand: p?.brand, image: p?.image, barcode: code, categoryId: catId, location: defaultLocation(catId), price: paid, ...(fromGeneric?.length ? { ingredients: fromGeneric, ingredientBy: 'auto' as const } : {}) }, true, 'barcode');
+  // Open Food Facts' generic name ("Minced beef") is a better guide to the Type than a brand name, unless the user fixed this product before.
+  const t = name ? guessType(name, S.typeFixes, S.customTypes, p?.generic) : undefined;
+  const catId = t ? catKey(t.group) : catId0;
+  editItem(null, { name, brand: p?.brand, image: p?.image, barcode: code, categoryId: catId, location: defaultLocation(catId), price: paid, ...(t ? { typeId: t.id, typeBy: 'auto' as const } : {}) }, true, 'barcode');
 }
 
 const MAX_RECEIPT_PARTS = 6;
@@ -718,8 +723,8 @@ async function receiptFlow() {
   } catch (e: any) { done(); return alert(e.message); }
   done();
   if (!lines.length) return toast('No items found on that receipt');
-  const catOpts = (sel: string) => S.cats.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.icon} ${esc(c.name)}</option>`).join('')
-    + (S.cats.some(c => c.id === 'other') ? '' : `<option value="other" ${sel === 'other' ? 'selected' : ''}>${FALLBACK_CAT.icon} ${FALLBACK_CAT.name}</option>`);
+  // Each line gets a Type picked from its name; the user can change it here.
+  const guessed = lines.map(l => guessType(l.name, S.typeFixes, S.customTypes));
   const s = sheet(`${warning ? `<div class="warn-box"><p>${esc(warning)}</p></div>` : ''}
     <div class="two">
       <div class="field"><span>Add to collection</span><select id="rv-col">${collectionOptions(db.REGULAR_ID)}</select></div>
@@ -729,7 +734,7 @@ async function receiptFlow() {
     <ul class="review">${lines.map((l, n) => `<li data-n="${n}">
       <input type="checkbox" checked aria-label="Include">
       <div class="rv-main"><input class="rv-name" value="${esc(l.name)}"><div class="rv-sub">
-        <select class="rv-cat">${catOpts(catKey(l.categoryId))}</select>
+        <select class="rv-type" aria-label="Type">${typeOptions(guessed[n]?.id)}</select>
         <input class="rv-qty" type="number" min="1" inputmode="numeric" value="${l.quantity}" aria-label="Quantity">
         <input class="rv-price" type="number" min="0" step="0.01" inputmode="decimal" value="${l.price ?? ''}" placeholder="$" aria-label="Line price"></div></div></li>`).join('')}</ul>
     <div class="sheet-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="rv-add">Add items</button></div>`, { full: true, title: 'Review receipt' });
@@ -741,18 +746,22 @@ async function receiptFlow() {
     for (const li of s.el.querySelectorAll<HTMLElement>('.review li')) {
       if (!$<HTMLInputElement>('input[type=checkbox]', li).checked) continue;
       const name = $<HTMLInputElement>('.rv-name', li).value.trim(); if (!name) continue;
-      const categoryId = $<HTMLSelectElement>('.rv-cat', li).value;
+      const typeSel = $<HTMLSelectElement>('.rv-type', li);
+      const t = typeById(typeSel.value, S.customTypes);
+      const categoryId = t ? catKey(t.group) : catKey(lines[+li.dataset.n!].categoryId);
       const quantity = parseQty($<HTMLInputElement>('.rv-qty', li).value);
       const linePrice = parseMoney($<HTMLInputElement>('.rv-price', li).value);
       const price = linePrice != null ? Math.round(linePrice / quantity * 100) / 100 : undefined;
-      const it: Item = { ...blank(), name, categoryId, location: defaultLocation(categoryId), quantity, price, collectionId, boughtOn };
+      const changed = typeSel.value !== (guessed[+li.dataset.n!]?.id ?? '');
+      const it: Item = { ...blank(), name, categoryId, location: defaultLocation(categoryId), quantity, price, collectionId, boughtOn, typeId: t?.id ?? '', typeBy: changed ? 'user' : 'auto' };
       await saveItem(it); added.push(it);
       void db.rememberReceiptCat(name, categoryId);
+      if (changed) await rememberType(name, it.typeId!);
       if (price) await recordPurchase(it, quantity, price, purchaseTime(boughtOn), linePrice);
       n++;
     }
     s.close(); S.tab = 'items'; render(); toast(`Added ${n} item${n === 1 ? '' : 's'} to ${colOf(collectionId).name}. Tap one to add its expiry.`);
-    void aiIngredients(added);
+    void aiTypes(added);
   };
 }
 
@@ -813,10 +822,12 @@ async function saveItem(i: Item) {
   const prevCat = prev?.categoryId;
   const prevCol = prev ? colId(prev) : undefined;
   if (!i.collectionId) i.collectionId = db.REGULAR_ID;
-  // Recipe ingredient: worked out once when added, and again only if the item is renamed (a user's own choice stays).
+  // Type: picked automatically once when added, and again only if the item is renamed (a user's own choice stays).
   const renamed = !!prev && prev.name.trim().toLowerCase() !== i.name.trim().toLowerCase();
-  if (!Array.isArray(i.ingredients) || (renamed && i.ingredientBy !== 'user' && JSON.stringify(i.ingredients) === JSON.stringify(prev!.ingredients ?? []))) {
-    i.ingredients = mapIngredients(i.name, S.ingFixes, undefined, i.categoryId); i.ingredientBy = 'auto';
+  if (i.typeId === undefined || (renamed && i.typeBy !== 'user' && i.typeId === prev!.typeId)) {
+    const t = guessType(i.name, S.typeFixes, S.customTypes);
+    i.typeId = t?.id ?? ''; i.typeBy = 'auto';
+    if (t && !prev && (!i.categoryId || i.categoryId === 'other')) i.categoryId = catKey(t.group);
   }
   await db.put('items', i);
   const k = S.items.findIndex(x => x.id === i.id);
@@ -925,24 +936,29 @@ function openCategorySheet(selectedId: string, onPick: (id: string) => void) {
 const R = {
   meals: null as Meal[] | null, fetchedAt: 0, loading: false, error: '',
   day: { date: '', shuffles: 0, offset: 0 } as db.PicksDay, // offset = the set being viewed (0 … shuffles)
-  chip: '' as string, // "Cook with" filter; '' = all
+  col: db.REGULAR_ID as string, // "Cook from" collection; Regular by default so emergency stock stays untouched
   memo: { key: '', cards: [] as Scored[] },
 };
 const RECIPES_MAX_AGE = 7 * 864e5;
-const itemIngredients = (i: Item) => i.ingredients ?? [];
-const pantryIngredients = (): PantryIng[] => active().filter(i => itemIngredients(i).length).map(i => ({ ingredients: itemIngredients(i), expiring: freshness(i) === 'soon', name: i.name }));
-/** The cards for the set being viewed. Worked out again only when the pantry, recipes, set or filter change. */
-function todaysCards(chip = R.chip): Scored[] {
+const cookItems = (col = R.col) => active().filter(i => col === 'all' || colId(i) === col);
+/** Pantry for recipes: each item's Type (every form of that food), from the chosen collection. */
+const pantryIngredients = (col = R.col): PantryIng[] => cookItems(col).map(i => ({ i, t: typeOf(i) })).filter(x => x.t)
+  .map(({ i, t }) => ({ ingredients: typeIngredients(t, S.customTypes), expiring: freshness(i) === 'soon', name: t!.name, mix: t!.mix }))
+  .filter(p => p.ingredients.length);
+const diets = () => S.settings.diets ?? [];
+/** The cards for the set being viewed. Worked out again only when the pantry, recipes, set, collection or diets change. */
+function todaysCards(col = R.col): Scored[] {
   if (!R.meals) return [];
-  const pantry = pantryIngredients();
-  const key = `${R.fetchedAt}|${R.day.offset}|${chip}|${pantry.map(p => `${p.ingredients.join('+')}:${p.expiring ? 1 : 0}:${p.name}`).sort().join(',')}`;
-  if (R.memo.key !== key) R.memo = { key, cards: pickCards(R.meals, pantry, R.day.offset, chip || undefined) };
+  const pantry = pantryIngredients(col);
+  const key = `${R.fetchedAt}|${R.day.offset}|${col}|${diets().join(',')}|${pantry.map(p => `${p.ingredients.join('+')}:${p.expiring ? 1 : 0}`).sort().join(',')}`;
+  if (R.memo.key !== key) R.memo = { key, cards: pickCards(R.meals, pantry, R.day.offset, undefined, diets()) };
   return R.memo.cards;
 }
 async function loadPicksState() {
   const c = await db.getRecipeCache();
   if (c) { R.meals = c.meals; R.fetchedAt = c.fetchedAt; }
   R.day = await db.getPicksDay(todayISO());
+  A.day = await db.getAiDay(todayISO());
 }
 /** Recipes are loaded once and kept on the phone; refreshed weekly when online. */
 async function ensureRecipes(force = false) {
@@ -962,11 +978,11 @@ async function ensureRecipes(force = false) {
 function repaintPicks() { if (S.tab === 'items') paintPicksBanner(); else if (S.tab === 'picks') render(); }
 function paintPicksBanner() { const el = document.getElementById('picks-banner'); if (el) { el.innerHTML = picksBannerHtml(); bindPicksBanner(); } }
 function picksBannerHtml() {
-  if (!active().length) return '';
+  if (!cookItems().length) return '';
   let line: string;
   if (!R.meals) line = R.loading ? 'Finding ideas from what you have…' : 'Ideas from what you have';
   else {
-    const all = todaysCards('');
+    const all = todaysCards();
     const ready = all.filter(c => c.tier === 1);
     const expiring = new Set(ready.flatMap(c => c.rescue)).size;
     line = ready.length ? `${ready.length} idea${ready.length === 1 ? '' : 's'} from what you have${expiring ? ` · ${expiring} expiring soon` : ''}`
@@ -976,36 +992,45 @@ function picksBannerHtml() {
 }
 function bindPicksBanner() { $('#picks-open')?.addEventListener('click', () => { S.tab = 'picks'; render(); window.scrollTo(0, 0); }); }
 
-const titleCase = (s: string) => s.replace(/\b[a-z]/g, c => c.toUpperCase());
+/** "✓ Main: Chickpeas" when the main ingredient is in the pantry; "🛒 Buy chicken" when it isn't. */
+function mainLine(c: Scored) {
+  if (!c.hero) return '';
+  const hit = c.hits[canonical(c.hero)];
+  return hit ? `<span class="main-ok">✓ Main: ${esc(hit.name)}</span>` : `<span class="shop-for">🛒 Buy ${esc(c.hero)}</span>`;
+}
 function pickCardHtml(c: Scored) {
-  const tag = c.tier === 2 ? `<span class="shop-for">🛒 Buy ${esc(c.hero ?? c.missing[0] ?? '')}</span>`
-    : c.tier === 3 ? '<span class="weak">⚠️ Not a good match</span>' : '';
   return `<button class="pick${c.tier === 3 ? ' is-weak' : ''}" data-meal="${esc(c.meal.id)}">
     <img src="${esc(c.meal.thumb)}" alt="" loading="lazy">
     <span class="pick-body"><span class="pick-region">${esc(regionName(c.region))}</span><b class="pick-name">${esc(c.meal.name)}</b>
-    <span class="pick-have">Have ${c.have} of ${c.total}</span>${tag}${c.rescue.length ? `<span class="rescue">⏰ Uses ${c.rescue.length} expiring</span>` : ''}</span></button>`;
+    ${mainLine(c)}<span class="pick-have">Have ${c.have} of ${c.total}</span>${c.tier === 3 ? '<span class="weak">⚠️ Not a good match</span>' : ''}${c.rescue.length ? `<span class="rescue">⏰ Uses ${c.rescue.length} expiring</span>` : ''}</span></button>`;
+}
+function cookFromSelect() {
+  return `<label class="cook-from"><span class="muted small">Cook from</span><select id="pk-col" class="sort col-filter" aria-label="Cook from collection">
+    ${sortedCols().map(c => `<option value="${esc(c.id)}" ${R.col === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+    <option value="all" ${R.col === 'all' ? 'selected' : ''}>All collections</option></select></label>`;
 }
 function picksView() {
+  if (R.col !== 'all' && !S.cols.some(c => c.id === R.col)) R.col = db.REGULAR_ID;
   const cards = todaysCards();
-  const chips = R.meals ? cookWith(pantryIngredients()) : [];
-  if (R.chip && !chips.includes(R.chip)) R.chip = '';
   const sets = R.day.shuffles + 1, left = Math.max(0, MAX_SHUFFLES - R.day.shuffles);
+  const dietNote = diets().length ? `<p class="muted small">Diet: ${esc(diets().map(d => DIETS.find(x => x.id === d)?.name ?? d).join(', '))} · <button class="link" data-settings>change</button></p>` : '';
   let body: string;
   if (!R.meals && R.loading) body = '<div class="empty"><div class="spinner"></div><p>Loading recipes… This happens once; after that they work offline.</p></div>';
   else if (!R.meals) body = `<div class="empty"><div class="empty-icon">🍳</div><h3>Recipes didn't load</h3><p>${esc(R.error || 'Connect to the internet to load recipes the first time.')}</p><button class="btn tonal" id="pk-retry">Try again</button></div>`;
-  else if (!active().length) body = '<div class="empty"><div class="empty-icon">🥕</div><h3>Your pantry is empty</h3><p>Add groceries and ideas show here.</p></div>';
-  else if (!cards.length) body = `<div class="empty"><div class="empty-icon">🥕</div><h3>No ideas yet</h3><p>None of the recipes use what you have${R.chip ? ` with ${esc(R.chip)}` : ''}. Add a few more groceries, or check the Ingredients on your items.</p></div>`;
+  else if (!cookItems().length) body = `<div class="empty"><div class="empty-icon">🥕</div><h3>Nothing in ${esc(R.col === 'all' ? 'your pantry' : colOf(R.col).name)}</h3><p>Add groceries, or cook from another collection.</p></div>`;
+  else if (!cards.length) body = '<div class="empty"><div class="empty-icon">🥕</div><h3>No ideas yet</h3><p>None of the recipes use what you have. Add a few more groceries, or check the Type on your items.</p></div>';
   else body = `<div class="picks-grid">${cards.map(pickCardHtml).join('')}</div>
-    <p class="muted center small">Ready meals first: you have the main ingredient and 70% or more of the rest. 🛒 = buy the main ingredient. ⚠️ = shown only when a cuisine has nothing better.</p>`;
+    <p class="muted center small">Meals with their main ingredient in your pantry come first. ⚠️ = shown only when a cuisine has nothing better.</p>`;
   const nav = R.meals && cards.length ? `<div class="sets">
       <button class="icon-btn" id="pk-prev" aria-label="Previous set" ${R.day.offset > 0 ? '' : 'disabled'}>‹</button>
       <span>Set ${R.day.offset + 1} of ${sets}</span>
       <button class="icon-btn" id="pk-next" aria-label="Next set" ${R.day.offset < R.day.shuffles ? '' : 'disabled'}>›</button>
       <button class="btn tonal" id="pk-shuffle" ${left ? '' : 'disabled'} aria-label="${left ? `New set, ${left} left today` : 'No new sets left today'}">🔀 ${left ? `New set · ${left} left` : 'No more today'}</button></div>` : '';
   return `<header class="hdr"><h1>Pantry Picks</h1>${gearBtn()}</header>
-    <p class="muted">What can you cook today with what you have?</p>
-    ${chips.length ? `<div class="chips cook-with" role="group" aria-label="Cook with"><span class="muted small">Cook with:</span>
-      <button class="chip ${R.chip ? '' : 'on'}" data-chip="">All</button>${chips.map(c => `<button class="chip ${R.chip === c ? 'on' : ''}" data-chip="${esc(c)}">${esc(titleCase(c))}</button>`).join('')}</div>` : ''}
+    <div class="row-between picks-top">${cookFromSelect()}</div>
+    ${dietNote}
+    ${aiChefHtml()}
+    <h3 class="book-h">📖 From the recipe book</h3>
     ${nav}
     ${body}
     ${R.error && R.meals ? `<p class="muted center">${esc(R.error)}</p>` : ''}
@@ -1013,6 +1038,7 @@ function picksView() {
 }
 function bindPicks() {
   $('#pk-retry')?.addEventListener('click', () => ensureRecipes(true));
+  $<HTMLSelectElement>('#pk-col')?.addEventListener('change', e => { R.col = (e.target as HTMLSelectElement).value; render(); });
   const go = async (offset: number) => { R.day = { ...R.day, offset }; await db.savePicksDay(R.day); render(); };
   $('#pk-prev')?.addEventListener('click', () => { if (R.day.offset > 0) void go(R.day.offset - 1); });
   $('#pk-next')?.addEventListener('click', () => { if (R.day.offset < R.day.shuffles) void go(R.day.offset + 1); });
@@ -1021,9 +1047,18 @@ function bindPicks() {
     R.day = { ...R.day, shuffles: R.day.shuffles + 1, offset: R.day.shuffles + 1 };
     await db.savePicksDay(R.day); render();
   });
-  document.querySelectorAll<HTMLElement>('[data-chip]').forEach(b => b.onclick = () => { R.chip = b.dataset.chip ?? ''; render(); });
   document.querySelectorAll<HTMLElement>('[data-meal]').forEach(b => b.onclick = () => { const c = todaysCards().find(x => x.meal.id === b.dataset.meal); if (c) openRecipe(c); });
+  bindAiChef();
   void ensureRecipes();
+}
+async function addToShopping(names: string[]) {
+  let n = 0;
+  for (const name of names) {
+    if (S.shop.some(x => !x.done && x.name.trim().toLowerCase() === name.trim().toLowerCase())) continue;
+    const si: ShopItem = { id: db.uid(), name, done: false, addedAt: Date.now(), collectionId: db.REGULAR_ID };
+    await db.put('shopping', si); S.shop.push(si); n++;
+  }
+  toast(n ? `Added ${n} to your shopping list` : 'Already on your shopping list');
 }
 function openRecipe(c: Scored) {
   const rows = c.meal.ingredients.map(i => {
@@ -1032,8 +1067,8 @@ function openRecipe(c: Scored) {
     return `<li class="${basic ? 'basic' : hit ? 'have' : 'need'}"><span class="tick">${basic ? '·' : hit ? '✓' : '○'}</span><span>${esc(i.name)}${i.measure ? ` <small class="muted">${esc(i.measure)}</small>` : ''}${hit?.expiring ? ' <small class="rescue">expiring</small>' : ''}</span></li>`;
   }).join('');
   const missing = c.missing;
-  const note = c.tier === 2 ? `<div class="warn-box"><p>🛒 You don't have the main ingredient (${esc(c.hero ?? '')}).</p></div>`
-    : c.tier === 3 ? `<div class="warn-box"><p>⚠️ Not a good match: you have ${c.have} of ${c.total} ingredients.</p></div>` : '';
+  const note = c.tier === 3 ? `<div class="warn-box"><p>⚠️ Not a good match: you have ${c.have} of ${c.total} ingredients.</p></div>`
+    : !c.heroOk ? `<div class="warn-box"><p>🛒 You don't have the main ingredient (${esc(c.hero ?? '')}).</p></div>` : '';
   const s = sheet(`<img class="recipe-img" src="${esc(c.meal.thumb)}" alt="">
     ${note}
     <p class="muted">${esc(regionName(c.region))} · ${esc(c.meal.area)} · Have ${c.have} of ${c.total}${c.rescue.length ? ` · uses ${esc(c.rescue.join(', '))}` : ''}</p>
@@ -1041,53 +1076,154 @@ function openRecipe(c: Scored) {
     <p class="muted small">Salt, pepper, oil and water aren't counted.</p>
     <h3>Steps</h3><ol class="recipe-steps">${splitSteps(c.meal.steps).map(t => `<li>${esc(t)}</li>`).join('')}</ol>
     <div class="sheet-foot"><button class="btn ghost" data-close>Close</button><button class="btn primary" id="rc-add" ${missing.length ? '' : 'disabled'}>${missing.length ? `Add missing to list (${missing.length})` : 'You have everything'}</button></div>`, { full: true, title: c.meal.name });
-  $('#rc-add', s.el).onclick = async () => {
-    let n = 0;
-    for (const name of missing) {
-      if (S.shop.some(x => !x.done && x.name.trim().toLowerCase() === name.trim().toLowerCase())) continue;
-      const si: ShopItem = { id: db.uid(), name, done: false, addedAt: Date.now(), collectionId: db.REGULAR_ID };
-      await db.put('shopping', si); S.shop.push(si); n++;
-    }
-    s.close(); render();
-    toast(n ? `Added ${n} to your shopping list` : 'Already on your shopping list');
-  };
+  $('#rc-add', s.el).onclick = async () => { await addToShopping(missing); s.close(); render(); };
 }
 
-// ---------- recipe ingredients ----------
-function ingredientNote(it: Item) {
-  if (!itemIngredients(it).length) return 'Not used for recipes. Type an ingredient and press Enter to add it.';
-  if (it.ingredientBy === 'user') return 'Your choice. Remembered for this product.';
-  if (it.ingredientBy === 'ai') return 'Filled in by AI. Tap ✕ or add more if it\'s wrong.';
-  return 'Filled in from the name. Tap ✕ or add more if it\'s wrong. A can with several = a mixed can.';
+// ---------- AI Chef: personalised meals (own AI key for now; paid feature at launch) ----------
+const A = { day: { date: '', uses: 0, sets: [], view: 0 } as db.AiDay, loading: false, error: '' };
+const CUISINE_COLOURS: [RegExp, string][] = [[/indian|pakistan|desi/i, '#f59e0b,#ef4444'], [/ital|greek|medit|spanish|french|turk|leban|middle/i, '#22c55e,#0ea5e9'], [/chin|japan|malay|thai|asia|korea|viet/i, '#ef4444,#ec4899'], [/aus|brit|irish|american/i, '#6366f1,#22c55e'], [/mexic/i, '#f97316,#84cc16']];
+const cuisineGradient = (c: string) => (CUISINE_COLOURS.find(([re]) => re.test(c))?.[1] ?? '#8b5cf6,#ec4899');
+function aiPhoto(m: AiMeal, big = false) {
+  return m.thumb ? `<img class="${big ? 'recipe-img' : 'ai-img'}" src="${esc(m.thumb)}" alt="" loading="lazy">`
+    : `<div class="${big ? 'recipe-img' : 'ai-img'} ai-illu" style="background:linear-gradient(135deg,${cuisineGradient(m.cuisine)})"><span>${esc(m.emoji)}</span></div>`;
 }
+function aiChefHtml() {
+  const left = Math.max(0, AI_PER_DAY - A.day.uses);
+  const set = A.day.sets[A.day.view] ?? [];
+  const keyNote = hasKey(S.settings) ? '' : '<p class="muted small center">Uses your AI key: add a free Gemini key in ⚙️ Settings.</p>';
+  const cards = set.map(m => `<button class="ai-card" data-ai="${esc(m.id)}">${aiPhoto(m)}
+      <span class="ai-body"><span class="pick-region">✨ AI · ${esc(m.cuisine || 'Home style')} · ${m.minutes} min</span><b class="pick-name">${esc(m.name)}</b>
+      ${m.mainHave ? `<span class="main-ok">✓ Main: ${esc(m.main)}</span>` : `<span class="shop-for">🛒 Buy ${esc(m.main)}</span>`}
+      <span class="pick-have">Have ${m.ingredients.filter(i => i.have).length} of ${m.ingredients.length}${m.buy.length ? ` · Buy: ${esc(m.buy.slice(0, 3).join(' + '))}` : ''}</span>
+      ${m.swaps[0] ? `<span class="muted small">🔁 ${esc(m.swaps[0])}</span>` : ''}</span></button>`).join('');
+  const nav = A.day.sets.length > 1 ? `<div class="sets ai-sets"><button class="icon-btn" id="ai-prev" ${A.day.view > 0 ? '' : 'disabled'} aria-label="Previous AI set">‹</button><span>AI set ${A.day.view + 1} of ${A.day.sets.length}</span><button class="icon-btn" id="ai-next" ${A.day.view < A.day.sets.length - 1 ? '' : 'disabled'} aria-label="Next AI set">›</button></div>` : '';
+  return `<button class="magic ${A.loading ? 'busy' : ''}" id="ai-go" ${A.loading || !left ? 'disabled' : ''}>
+      <span class="magic-icon">${A.loading ? '🪄' : '✨🪄'}</span>
+      <span class="magic-text"><b>${A.loading ? 'Cooking up ideas…' : 'Make my recipes'}</b>
+      <small>${A.loading ? 'Mixing what you have into something tasty' : `Personalised meals from your ${esc(R.col === 'all' ? 'groceries' : colOf(R.col).name + ' groceries')} · ${left ? `${left} left today` : 'no more today'}`}</small></span></button>
+    ${keyNote}
+    ${A.error ? `<p class="muted center">${esc(A.error)}</p>` : ''}
+    ${nav}
+    ${cards ? `<div class="ai-list">${cards}</div>` : ''}`;
+}
+function bindAiChef() {
+  $('#ai-go')?.addEventListener('click', () => void makeAiRecipes());
+  $('#ai-prev')?.addEventListener('click', async () => { A.day.view = Math.max(0, A.day.view - 1); await db.saveAiDay(A.day); render(); });
+  $('#ai-next')?.addEventListener('click', async () => { A.day.view = Math.min(A.day.sets.length - 1, A.day.view + 1); await db.saveAiDay(A.day); render(); });
+  document.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const m = A.day.sets[A.day.view]?.find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
+}
+async function makeAiRecipes() {
+  if (A.loading) return;
+  if (A.day.date !== todayISO()) A.day = await db.getAiDay(todayISO());
+  if (A.day.uses >= AI_PER_DAY) return toast('No more AI recipes today');
+  if (!hasKey(S.settings)) { toast('Add your AI key in Settings first'); S.tab = 'settings'; render(); return; }
+  const pantry: ChefPantry[] = cookItems().map(i => ({ i, t: typeOf(i) })).filter(x => x.t && typeIngredients(x.t, S.customTypes).length)
+    .map(({ i, t }) => ({ type: t!.name, ings: typeIngredients(t, S.customTypes), expiring: freshness(i) === 'soon' }));
+  if (!pantry.length) { A.error = 'Add a few groceries (with a Type) first.'; render(); return; }
+  A.loading = true; A.error = ''; render();
+  try {
+    const avoid = A.day.sets.flat().map(m => m.name);
+    const j = await askAI(S.settings, chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid }), undefined, 0.9);
+    const meals = parseChef(j, pantry, { diets: diets(), book: R.meals ?? [] });
+    if (!meals.length) throw new Error("The AI didn't send usable recipes. Try again.");
+    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, sets: [...(A.day.date === todayISO() ? A.day.sets : []), meals], view: 0 };
+    A.day.view = A.day.sets.length - 1;
+    await db.saveAiDay(A.day);
+  } catch (e: any) {
+    A.error = !navigator.onLine ? "You're offline. AI recipes need the internet." : (e?.message || 'AI recipes failed. Try again.');
+  } finally { A.loading = false; if (S.tab === 'picks') render(); }
+}
+function openAiRecipe(m: AiMeal) {
+  const rows = m.ingredients.map(i => {
+    const basic = isBasic(i.name);
+    return `<li class="${basic ? 'basic' : i.have ? 'have' : 'need'}"><span class="tick">${basic ? '·' : i.have ? '✓' : '○'}</span><span>${esc(i.name)}${i.qty ? ` <small class="muted">${esc(i.qty)}</small>` : ''}</span></li>`;
+  }).join('');
+  const s = sheet(`${aiPhoto(m, true)}
+    <p class="muted">✨ AI Chef · ${esc(m.cuisine)} · ${m.minutes} min · ${m.mainHave ? `✓ Main: ${esc(m.main)}` : `🛒 Buy ${esc(m.main)}`}</p>
+    <h3>Ingredients</h3><ul class="plain recipe-ings">${rows}</ul>
+    ${m.swaps.length ? `<h3>Swaps</h3><ul class="plain swaps">${m.swaps.map(x => `<li>🔁 ${esc(x)}</li>`).join('')}</ul>` : ''}
+    <h3>Steps</h3><ol class="recipe-steps">${m.steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
+    <p class="muted small">Made by AI from your groceries. Check allergens and labels yourself.</p>
+    <div class="sheet-foot"><button class="btn ghost" data-close>Close</button><button class="btn primary" id="ai-add" ${m.buy.length ? '' : 'disabled'}>${m.buy.length ? `Add missing to list (${m.buy.length})` : 'You have everything'}</button></div>`, { full: true, title: m.name });
+  $('#ai-add', s.el).onclick = async () => { await addToShopping(m.buy); s.close(); render(); };
+}
+
+// ---------- food Types ----------
+const typeOf = (i: { typeId?: string }) => typeById(i.typeId, S.customTypes);
+const allTypes = () => [...FOOD_TYPES, ...S.customTypes];
+function typeLabel(t?: FoodType) { return t ? `${t.icon} ${t.name}` : 'Choose a type'; }
 /** The user's choice is remembered for this product name, like learned receipt categories. */
-async function rememberIngredient(name: string, ingredients: string[]) {
+async function rememberType(name: string, typeId: string) {
   const key = fixKey(name);
-  if (!key || JSON.stringify(asList(S.ingFixes[key])) === JSON.stringify(ingredients)) return;
-  S.ingFixes[key] = ingredients;
-  await db.saveIngredientFixes(S.ingFixes);
+  if (!key || S.typeFixes[key] === typeId) return;
+  S.typeFixes[key] = typeId;
+  await db.saveTypeFixes(S.typeFixes);
 }
-/** Items the built-in list couldn't fill get filled by AI straight away (only with the AI toggle on and a key). */
-async function aiIngredients(items: Item[]) {
+/** Items the app couldn't place get a Type from AI straight away (only with the AI toggle on and a key). */
+async function aiTypes(items: Item[]) {
   if (S.settings.useAiScan === false || !hasKey(S.settings)) return;
-  const todo = items.filter(i => !itemIngredients(i).length && i.ingredientBy === 'auto' && i.categoryId !== 'household' && !(fixKey(i.name) in S.ingFixes));
+  const todo = items.filter(i => !i.typeId && i.typeBy !== 'user' && !(fixKey(i.name) in S.typeFixes));
   if (!todo.length) return;
   try {
-    const sug = await suggestIngredients(S.settings, todo.map(i => i.name), INGREDIENT_NAMES);
+    const names = allTypes().map(t => t.name.toLowerCase());
+    const sug = await suggestIngredients(S.settings, todo.map(i => i.name), names);
     let changed = false;
     for (const i of todo) {
-      const ing = sug[i.name.trim().toLowerCase()];
+      const pick = sug[i.name.trim().toLowerCase()];
+      const t = allTypes().find(x => x.name.toLowerCase() === pick);
       const live = S.items.find(x => x.id === i.id);
-      if (!ing || !live || itemIngredients(live).length || live.ingredientBy !== 'auto') continue;
-      live.ingredients = [ing]; live.ingredientBy = 'ai'; await db.put('items', live); changed = true;
+      if (!t || !live || live.typeId || live.typeBy === 'user') continue;
+      live.typeId = t.id; live.typeBy = 'ai'; live.categoryId = catKey(t.group); await db.put('items', live); changed = true;
     }
-    if (changed && S.tab === 'items') paintPicksBanner();
-  } catch { /* stays "not used for recipes" */ }
+    if (changed && S.tab === 'items') render();
+  } catch { /* stays without a type */ }
+}
+/** Pick a Type: search, grouped list, your own types, or add a new one. */
+function openTypeSheet(currentId: string | undefined, onPick: (t: FoodType | null) => void) {
+  const s = sheet(`<div class="search"><span>🔎</span><input id="ts-q" placeholder="Search types, e.g. tomatoes" autocomplete="off"></div>
+    <div id="ts-list"></div>
+    <div class="sheet-foot"><button class="btn ghost" id="ts-none">No type</button><button class="btn tonal" id="ts-new">＋ New type</button></div>`, { full: true, title: 'Choose type' });
+  const paint = () => {
+    const q = canonical($<HTMLInputElement>('#ts-q', s.el).value);
+    const match = (t: FoodType) => !q || canonical(t.name).includes(q) || t.ings.some(i => canonical(i).includes(q));
+    const btn = (t: FoodType) => `<button class="chip type-chip ${t.id === currentId ? 'on' : ''}" data-type="${esc(t.id)}">${t.icon} ${esc(t.name)}</button>`;
+    const secs = [...TYPE_SECTIONS.map(([title, ids]) => [title, ids.map(id => typeById(id)!)] as [string, FoodType[]]), ['⭐ Your types', S.customTypes] as [string, FoodType[]]]
+      .map(([title, list]) => [title, list.filter(match)] as [string, FoodType[]]).filter(([, list]) => list.length);
+    $('#ts-list', s.el).innerHTML = secs.length ? secs.map(([title, list]) => `<h4 class="ts-h">${esc(title)}</h4><div class="chips wrap">${list.map(btn).join('')}</div>`).join('')
+      : `<p class="muted">No type called “${esc($<HTMLInputElement>('#ts-q', s.el).value)}”. Add it as a new type.</p>`;
+    s.el.querySelectorAll<HTMLElement>('[data-type]').forEach(b => b.onclick = () => { s.close(); onPick(typeById(b.dataset.type, S.customTypes) ?? null); });
+  };
+  $('#ts-q', s.el).addEventListener('input', paint);
+  $('#ts-none', s.el).onclick = () => { s.close(); onPick(null); };
+  $('#ts-new', s.el).onclick = () => openNewType($<HTMLInputElement>('#ts-q', s.el).value.trim(), t => { s.close(); onPick(t); });
+  paint();
+}
+/** A type of the user's own. Its name is matched against recipe ingredients; "works like" adds a built-in type's ones. */
+function openNewType(name: string, onCreated: (t: FoodType) => void) {
+  const s = sheet(`<label class="field"><span>Name</span><input id="nt-name" value="${esc(name)}" placeholder="e.g. Halloumi" autocomplete="off"></label>
+    <label class="field"><span>Group</span><select id="nt-group">${displayCats().map(c => `<option value="${esc(c.id)}">${c.icon} ${esc(c.name)}</option>`).join('')}</select></label>
+    <label class="field"><span>Works like <small class="muted">optional, for recipes</small></span><select id="nt-like"><option value="">— none —</option>
+      ${TYPE_SECTIONS.map(([title, ids]) => `<optgroup label="${esc(title)}">${ids.map(id => typeById(id)!).filter(t => t.ings.length).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</optgroup>`).join('')}</select></label>
+    <p class="muted">Recipes that use its name count it. “Works like” makes it count wherever that type would.</p>
+    <div class="sheet-foot"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" id="nt-save">Add type</button></div>`, { title: 'New type' });
+  $('#nt-save', s.el).onclick = async () => {
+    const n = $<HTMLInputElement>('#nt-name', s.el).value.trim(); if (!n) return toast('Give it a name');
+    if (allTypes().some(t => t.name.toLowerCase() === n.toLowerCase())) return toast('That type already exists');
+    const like = $<HTMLSelectElement>('#nt-like', s.el).value;
+    const t: FoodType = { id: 'ct-' + db.uid().slice(0, 8), name: n, icon: '⭐', group: $<HTMLSelectElement>('#nt-group', s.el).value, ings: [], custom: true, ...(like ? { worksLike: like } : {}) };
+    S.customTypes.push(t); await db.saveCustomTypes(S.customTypes);
+    s.close(); onCreated(t);
+  };
+  setTimeout(() => $<HTMLInputElement>('#nt-name', s.el).focus(), 300);
+}
+/** <option>s for a Type select (receipt review). */
+function typeOptions(sel?: string) {
+  return `<option value="">— type —</option>${TYPE_SECTIONS.map(([title, ids]) => `<optgroup label="${esc(title)}">${ids.map(id => typeById(id)!).map(t => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${t.icon} ${esc(t.name)}</option>`).join('')}</optgroup>`).join('')}
+    ${S.customTypes.length ? `<optgroup label="⭐ Your types">${S.customTypes.map(t => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</optgroup>` : ''}`;
 }
 
 function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = false, nextAdd: 'barcode' | 'menu' | 'none' | null = null) {
   const it: Item = existing ? { ...existing } : { ...blank(), ...prefill };
-  let catTouched = !!existing || (!!prefill.categoryId && !autoCat);
   let dirty = false;
   const markDirty = () => { dirty = true; };
   const s = sheet(`
@@ -1098,22 +1234,19 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
       <div class="date-row"><input id="e-exp" type="date" value="${it.noExpiry || it.expiryStatus === 'reading' || it.expiryStatus === 'failed' ? '' : (it.expiry ?? '')}" ${it.noExpiry ? 'disabled' : ''}><button class="btn tonal" id="e-scan">📷 Scan</button><button type="button" class="btn ghost" id="e-clear">Clear</button></div>
       <label class="toggle"><input type="checkbox" id="e-noexp" ${it.noExpiry ? 'checked' : ''}> No expiry</label>
       <small class="muted" id="e-exp-note">${expiryNote(it)}</small></div>
-    <div class="field"><span>Category <small class="muted" id="e-cat-ai"></small></span><div class="cat-pick" id="e-cats"></div></div>
-    <label class="field"><span>Ingredients <small class="muted">for recipes</small></span>
-      <div class="tags" id="e-tags"></div>
-      <input id="e-ing" list="ing-list" placeholder="Add an ingredient, then Enter" autocomplete="off" autocapitalize="none" enterkeyhint="done">
-      <datalist id="ing-list">${INGREDIENT_NAMES.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
-      <small class="muted" id="e-ing-note">${ingredientNote(it)}</small></label>
-    <div class="field"><span>Stored in</span><div class="seg" id="e-loc">${(['Fridge', 'Freezer', 'Pantry'] as Location[]).map(l => `<button data-l="${l}" class="${it.location === l ? 'on' : ''}">${{ Fridge: '❄️', Freezer: '🧊', Pantry: '🗄️' }[l]} ${l}</button>`).join('')}</div></div>
+    <div class="field"><span>Type <small class="muted" id="e-type-ai"></small></span>
+      <button type="button" class="type-pick" id="e-type"></button>
+      <small class="muted" id="e-type-note"></small></div>
     <div class="two">
       <div class="field"><span>Quantity</span><div class="stepper"><button data-q="-1">−</button><input id="e-qty" type="number" min="1" inputmode="numeric" value="${it.quantity}"><button data-q="1">＋</button></div></div>
       <label class="field"><span>Price (AUD)</span><input id="e-price" type="number" min="0" step="0.01" inputmode="decimal" value="${it.price ?? ''}" placeholder="Optional"><small class="muted" id="e-price-note"></small></label>
     </div>
-    <div class="two">
-      <div class="field"><span>Collection</span><select id="e-col">${collectionOptions(colId(it))}</select></div>
-      <label class="field"><span>Bought on</span><input id="e-bought" type="date" value="${it.boughtOn ?? ''}" max="${todayISO()}"><small class="muted">Optional</small></label>
-    </div>
-    <details class="more"><summary>More</summary>
+    <details class="more" id="e-more"><summary>More <small class="muted" id="e-more-sum"></small></summary>
+      <div class="two">
+        <div class="field"><span>Collection</span><select id="e-col">${collectionOptions(colId(it))}</select></div>
+        <label class="field"><span>Bought on</span><input id="e-bought" type="date" value="${it.boughtOn ?? ''}" max="${todayISO()}"><small class="muted">Optional</small></label>
+      </div>
+      <div class="field"><span>Stored in</span><div class="seg" id="e-loc">${(['Fridge', 'Freezer', 'Pantry'] as Location[]).map(l => `<button data-l="${l}" class="${it.location === l ? 'on' : ''}">${{ Fridge: '❄️', Freezer: '🧊', Pantry: '🗄️' }[l]} ${l}</button>`).join('')}</div></div>
       <label class="field"><span>Opened on</span><input id="e-open" type="date" value="${it.opened ?? ''}"></label>
       <label class="field"><span>Brand</span><input id="e-brand" value="${esc(it.brand ?? '')}"></label>${it.barcode ? `<p class="muted">Barcode ${esc(it.barcode)}</p>` : ''}
     </details>
@@ -1154,18 +1287,6 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     if (id === 'household') setNoExpiry(true, true);
     else if (noExpirySuggested) setNoExpiry(false, true);
   };
-  let paintCats: () => void;
-  const setCat = (id: string) => {
-    it.categoryId = id;
-    paintCats();
-    maybeSuggestNoExpiry(id);
-  };
-  paintCats = () => {
-    $('#e-cats', el).innerHTML = catQuickChips(it.categoryId);
-    $('#e-cats', el).querySelectorAll<HTMLElement>('[data-c]').forEach(b => b.onclick = () => { catTouched = true; markDirty(); setCat(b.dataset.c!); $('#e-cat-ai', el).textContent = ''; });
-    $('[data-cat-more]', el).onclick = () => openCategorySheet(it.categoryId, id => { catTouched = true; markDirty(); setCat(id); $('#e-cat-ai', el).textContent = ''; });
-  };
-  paintCats();
   const setLocFor = (id: string) => { if (existing) return; it.location = defaultLocation(id); el.querySelectorAll<HTMLElement>('[data-l]').forEach(x => x.classList.toggle('on', x.dataset.l === it.location)); };
   el.querySelectorAll<HTMLElement>('[data-l]').forEach(b => b.onclick = () => { markDirty(); it.location = b.dataset.l as Location; el.querySelectorAll<HTMLElement>('[data-l]').forEach(x => x.classList.toggle('on', x === b)); });
   bindCollectionSelect($<HTMLSelectElement>('#e-col', el), markDirty);
@@ -1176,45 +1297,44 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     n.addEventListener('change', markDirty);
   });
 
-  // Category auto-suggest: instant keyword guess, then AI if a key is set.
-  const autoCategorise = async () => {
+  // Type: picked automatically from the name (its group, storage and "no expiry" follow it). Tap to change it.
+  let typeTouched = false;
+  const paintMoreSum = () => { $('#e-more-sum', el).textContent = `· ${colOf(pickedCollection($<HTMLSelectElement>('#e-col', el).value)).name} · ${it.location}`; };
+  const paintType = () => {
+    const t = typeOf(it);
+    $('#e-type', el).innerHTML = `<span class="tp-name">${esc(typeLabel(t))}</span><span class="muted small">${t ? esc(catOf(it.categoryId).name) : esc(catOf(it.categoryId).name)} · Change ›</span>`;
+    $('#e-type-note', el).textContent = !t ? 'Not used for recipes until you choose a type.'
+      : it.typeBy === 'user' ? 'Your choice. Remembered for this product.'
+      : it.typeBy === 'ai' ? 'Picked by AI. Tap to change.' : 'Picked from the name. Tap to change.';
+    paintMoreSum();
+  };
+  const setType = (t: FoodType | null | undefined, by: 'auto' | 'ai' | 'user') => {
+    it.typeId = t?.id ?? ''; it.typeBy = by;
+    if (t) { it.categoryId = catKey(t.group); setLocFor(t.group); maybeSuggestNoExpiry(t.group); }
+    paintType();
+  };
+  const autoType = async () => {
     const name = $<HTMLInputElement>('#e-name', el).value.trim();
-    if (!name || catTouched) return;
-    const g = catKey(guessCategory(name)); if (g !== 'other') { setCat(g); setLocFor(g); }
-    if (!hasKey(S.settings)) return;
-    $('#e-cat-ai', el).textContent = '· AI thinking…';
+    if (!name || typeTouched || (existing && existing.typeBy === 'user' && existing.name === name)) return;
+    const t = guessType(name, S.typeFixes, S.customTypes);
+    if (t) { setType(t, 'auto'); $('#e-type-ai', el).textContent = ''; return; }
+    if (!existing) { const g = catKey(guessCategory(name)); it.categoryId = g; setLocFor(g); maybeSuggestNoExpiry(g); }
+    setType(null, 'auto');
+    if (S.settings.useAiScan === false || !hasKey(S.settings)) return;
+    $('#e-type-ai', el).textContent = '· AI thinking…';
     try {
-      const id = await suggestCategory(S.settings, name, S.cats);
-      if (id && !catTouched) { setCat(id); setLocFor(id); $('#e-cat-ai', el).textContent = '· suggested by AI'; }
-      else $('#e-cat-ai', el).textContent = '';
-    } catch { $('#e-cat-ai', el).textContent = ''; }
+      const pick = (await suggestIngredients(S.settings, [name], allTypes().map(x => x.name.toLowerCase())))[name.toLowerCase()];
+      const at = allTypes().find(x => x.name.toLowerCase() === pick);
+      if (at && !typeTouched && $<HTMLInputElement>('#e-name', el).value.trim() === name) setType(at, 'ai');
+    } catch { /* stays without a type */ }
+    $('#e-type-ai', el).textContent = '';
   };
-  $('#e-name', el).addEventListener('change', autoCategorise);
-  // Ingredients are tags. They follow the name (filled in automatically) until the user adds or removes one.
-  let ingTouched = false;
-  const ingInput = $<HTMLInputElement>('#e-ing', el);
-  let tags: string[] = Array.isArray(it.ingredients) ? [...it.ingredients] : mapIngredients(it.name, S.ingFixes, undefined, it.categoryId);
-  const paintTags = () => {
-    $('#e-tags', el).innerHTML = tags.length
-      ? tags.map((t, k) => `<span class="tag">${esc(t)}<button type="button" data-untag="${k}" aria-label="Remove ${esc(t)}">✕</button></span>`).join('')
-      : '<span class="muted small">Not used for recipes</span>';
-    el.querySelectorAll<HTMLElement>('[data-untag]').forEach(b => b.onclick = () => { tags.splice(+b.dataset.untag!, 1); userTags(); });
-  };
-  const userTags = () => { ingTouched = true; markDirty(); paintTags(); $('#e-ing-note', el).textContent = tags.length > 1 ? 'Mixed can: used only for recipes that need all of these.' : 'Your choice. Remembered for this product.'; };
-  const addTag = () => {
-    const v = normIngredient(ingInput.value);
-    ingInput.value = '';
-    if (!v || tags.includes(v)) return;
-    tags.push(v); userTags();
-  };
-  ingInput.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTag(); } });
-  ingInput.addEventListener('change', addTag); // picking from the suggestion list, or leaving the field
-  paintTags();
-  $('#e-name', el).addEventListener('change', () => {
-    if (ingTouched) return;
-    tags = mapIngredients($<HTMLInputElement>('#e-name', el).value, S.ingFixes, undefined, it.categoryId); paintTags();
-  });
-  if (autoCat) autoCategorise();
+  $('#e-type', el).onclick = () => openTypeSheet(it.typeId, t => { typeTouched = true; markDirty(); setType(t, 'user'); });
+  $('#e-name', el).addEventListener('change', autoType);
+  $<HTMLSelectElement>('#e-col', el).addEventListener('change', paintMoreSum);
+  el.querySelectorAll<HTMLElement>('[data-l]').forEach(b => b.addEventListener('click', paintMoreSum));
+  paintType();
+  if (it.typeId === undefined || (autoCat && !it.typeId)) void autoType();
   if (!existing) maybeSuggestNoExpiry(it.categoryId);
   $('#e-exp', el).addEventListener('change', () => {
     dateTouched = true;
@@ -1247,12 +1367,6 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     it.brand = $<HTMLInputElement>('#e-brand', el).value.trim() || undefined;
     it.collectionId = pickedCollection($<HTMLSelectElement>('#e-col', el).value);
     it.boughtOn = $<HTMLInputElement>('#e-bought', el).value || undefined;
-    if (ingInput.value.trim()) addTag();
-    if (ingTouched) { it.ingredients = [...tags]; it.ingredientBy = 'user'; }
-    else if (!existing || existing.name.trim().toLowerCase() !== it.name.toLowerCase()) {
-      const same = JSON.stringify(tags) === JSON.stringify(existing?.ingredients ?? null);
-      it.ingredients = [...tags]; it.ingredientBy = it.ingredientBy === 'ai' && same ? 'ai' : 'auto';
-    }
   };
   $('#e-scan', el).onclick = async () => {
     readForm();
@@ -1270,8 +1384,7 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     const added = existing ? Math.max(0, it.quantity - existing.quantity) : it.quantity;
     if (it.noExpiry) { it.expiry = undefined; it.expiryMonthOnly = undefined; it.expiryRaw = undefined; it.expiryStatus = undefined; await cancelExpiryJobs(it.id); }
     await saveItem(it);
-    if (ingTouched) await rememberIngredient(it.name, it.ingredients ?? []);
-    else if (!existing && !it.ingredients?.length) void aiIngredients([it]);
+    if (typeTouched) await rememberType(it.name, it.typeId ?? '');
     if (it.price && added) await recordPurchase(it, added, it.price, existing ? Date.now() : purchaseTime(it.boughtOn));
     s.close(); S.tab = 'items';
     if (!existing) await afterNewItem(it, nextAdd ?? 'menu', it.expiryStatus === 'reading');
@@ -1306,7 +1419,7 @@ function editItem(existing: Item | null, prefill: Partial<Item> = {}, autoCat = 
     const final = !src.noExpiry && src.expiry && !src.expiryStatus;
     editItem(null, {
       name: src.name, brand: src.brand, image: src.image, barcode: src.barcode, categoryId: src.categoryId, collectionId: colId(src),
-      location: src.location, unit: src.unit, price: src.price, boughtOn: src.boughtOn, quantity: 1,
+      location: src.location, unit: src.unit, price: src.price, boughtOn: src.boughtOn, quantity: 1, typeId: src.typeId, typeBy: src.typeBy,
       noExpiry: src.noExpiry, expiry: final ? src.expiry : undefined, expiryMonthOnly: final ? src.expiryMonthOnly : undefined,
     }, false, 'none');
   });
@@ -1572,7 +1685,7 @@ function bindShopping() {
 // Every figure is tied to when the groceries were BOUGHT (bought-on date, else the day they were added),
 // so "Oct 2026" means groceries bought in October: their spend, how much was used or binned, and what is left now.
 type Period = 'week' | 'month' | 'all' | string; // string = 'YYYY-MM'
-const ST = { col: 'all', cat: 'all', period: 'all' as Period, from: '', to: '' }; // from/to: yyyy-mm-dd for Custom
+const ST = { col: db.REGULAR_ID as string, cat: 'all', period: 'all' as Period, from: '', to: '' }; // from/to: yyyy-mm-dd for Custom
 function startOfWeek(d = new Date()) {
   const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const day = x.getDay();
@@ -1710,6 +1823,12 @@ function settingsView() {
     <section class="panel"><h3>Recipes (Pantry Picks)</h3>
       <label class="field"><span>TheMealDB key</span><input id="s-mealdb" type="password" autocomplete="off" placeholder="Optional" value="${esc(st.mealdbKey ?? '')}"></label>
       <p class="muted">Leave empty to use TheMealDB's free test key. 🔒 Your key is saved only on this phone and is never included in backups.</p>
+      <div class="field"><span>Diet</span><div class="chips wrap" id="s-diets">${DIETS.map(d => `<button class="chip ${(st.diets ?? []).includes(d.id) ? 'on' : ''}" data-diet="${d.id}">${d.icon} ${esc(d.name)}</button>`).join('')}</div>
+        <small class="muted">Used for both recipe-book and AI recipes. It checks ingredient names only, so it can't certify a product as halal or kosher: check the label.</small></div>
+      <div class="two">
+        <label class="field"><span>AI Chef cooks for</span><div class="stepper"><button data-people="-1">−</button><input id="s-people" type="number" min="1" max="12" value="${st.people ?? 2}"><button data-people="1">＋</button></div></label>
+        <div class="field"><span>Spice</span><div class="seg small" id="s-spice">${(['mild', 'medium', 'hot'] as const).map(x => `<button data-spice="${x}" class="${(st.spice ?? 'medium') === x ? 'on' : ''}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></div>
+      </div>
     </section>
     <section class="panel"><h3>Reminders</h3>
       <label class="field"><span>Warn me this many days before expiry</span><div class="stepper"><button data-d="-1">−</button><input id="s-days" type="number" min="0" max="30" value="${st.leadDays}"><button data-d="1">＋</button></div></label>
@@ -1723,7 +1842,11 @@ function settingsView() {
         ${c.id === db.REGULAR_ID ? '<span class="icon-btn" aria-hidden="true"></span>' : `<button class="icon-btn" data-delcol="${esc(c.id)}" aria-label="Delete ${esc(c.name)}">✕</button>`}</span></li>`).join('')}</ul>
       <button class="btn tonal" id="s-addcol">＋ New collection</button>
     </section>
-    <section class="panel"><h3>Categories</h3>
+    ${S.customTypes.length ? `<section class="panel"><h3>Your types</h3>
+      <ul class="plain cats">${S.customTypes.map(t => `<li><span>⭐ ${esc(t.name)} <small class="muted">${esc(catOf(t.group).name)}${t.worksLike ? ` · works like ${esc(typeById(t.worksLike)?.name ?? '')}` : ''}</small></span>
+        <button class="icon-btn" data-deltype="${esc(t.id)}" aria-label="Delete ${esc(t.name)}">✕</button></li>`).join('')}</ul></section>` : ''}
+    <section class="panel"><h3>Groups</h3>
+      <p class="muted">Each item's Type sits in a group. Groups make the grid, filters and stats.</p>
       <ul class="plain cats">${S.cats.map(c => `<li><span>${c.icon} ${esc(c.name)}</span><span class="row-btns">
         <button class="icon-btn" data-editcat="${c.id}" aria-label="Edit ${esc(c.name)}">✎</button>
         <button class="icon-btn" data-delcat="${c.id}" aria-label="Delete ${esc(c.name)}">✕</button></span></li>`).join('')}</ul>
@@ -1741,6 +1864,23 @@ function bindSettings() {
   document.querySelectorAll<HTMLElement>('[data-p]').forEach(b => b.onclick = async () => { st.provider = b.dataset.p as any; await save(); render(); });
   $<HTMLInputElement>('#s-key').addEventListener('change', async e => { const v = (e.target as HTMLInputElement).value.trim(); if (st.provider === 'gemini') st.geminiKey = v; else st.openaiKey = v; await save(); toast('Key saved on this phone'); });
   $<HTMLInputElement>('#s-model').addEventListener('change', async e => { const v = (e.target as HTMLInputElement).value.trim(); if (st.provider === 'gemini') st.geminiModel = v; else st.openaiModel = v || 'gpt-4o-mini'; await save(); });
+  document.querySelectorAll<HTMLElement>('[data-diet]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.diet!; const set = new Set(st.diets ?? []);
+    if (set.has(id)) set.delete(id); else set.add(id);
+    st.diets = DIETS.map(d => d.id).filter(d => set.has(d)); await save(); b.classList.toggle('on', set.has(id));
+  });
+  const people = $<HTMLInputElement>('#s-people');
+  const setPeople = async (n: number) => { st.people = Math.min(12, Math.max(1, n || 2)); people.value = String(st.people); await save(); };
+  people.addEventListener('change', () => setPeople(+people.value));
+  document.querySelectorAll<HTMLElement>('[data-people]').forEach(b => b.onclick = () => setPeople((st.people ?? 2) + +b.dataset.people!));
+  document.querySelectorAll<HTMLElement>('[data-spice]').forEach(b => b.onclick = async () => { st.spice = b.dataset.spice as any; await save(); document.querySelectorAll('[data-spice]').forEach(x => x.classList.toggle('on', x === b)); });
+  document.querySelectorAll<HTMLElement>('[data-deltype]').forEach(b => b.onclick = async () => {
+    const t = S.customTypes.find(x => x.id === b.dataset.deltype); if (!t) return;
+    const n = S.items.filter(i => i.typeId === t.id).length;
+    if (!confirm(`Delete the type “${t.name}”?${n ? ` ${n} item${n === 1 ? '' : 's'} will have no type.` : ''}`)) return;
+    for (const i of S.items.filter(i => i.typeId === t.id)) { i.typeId = ''; i.typeBy = 'user'; await db.put('items', i); }
+    S.customTypes = S.customTypes.filter(x => x.id !== t.id); await db.saveCustomTypes(S.customTypes); render();
+  });
   $<HTMLInputElement>('#s-mealdb').addEventListener('change', async e => { st.mealdbKey = (e.target as HTMLInputElement).value.trim(); await save(); toast('Recipe key saved on this phone'); void ensureRecipes(true); });
   $('#s-ai-scan')?.addEventListener('change', async e => { st.useAiScan = (e.target as HTMLInputElement).checked; await save(); toast(st.useAiScan ? 'AI backup for expiry and receipt scans is on' : 'Expiry and receipt scans stay on your phone'); });
   $('#s-test').onclick = async () => {

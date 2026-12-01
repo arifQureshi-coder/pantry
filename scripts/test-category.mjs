@@ -56,8 +56,11 @@ if (!/\bDairy\b/.test(before)) fail(`Yoghurt should be in the Dairy group, got "
 else pass(`grouped under Dairy before change (${before})`);
 
 await yog.click();
-await page.waitForSelector('.sheet-wrap.open #e-cats');
-await page.locator('#e-cats .chip', { hasText: 'Snacks' }).click();
+// The category (group) now follows the item's Type: pick a Type in the Snacks group.
+await page.waitForSelector('.sheet-wrap.open #e-type');
+await page.locator('#e-type').click();
+await page.locator('[data-type="biscuits"]').click();
+await page.waitForSelector('#ts-q', { state: 'detached' });
 await page.locator('#e-save').click();
 await page.waitForSelector('.sheet-wrap.open', { state: 'detached' });
 await page.waitForTimeout(300);
@@ -100,10 +103,10 @@ if (filtered.includes('Full Cream Milk 2L')) fail('Snacks filter should not incl
 else pass('filter by Snacks excludes milk');
 
 await page.locator('.item', { hasText: 'Greek Yoghurt' }).click();
-await page.waitForSelector('.sheet-wrap.open #e-cats');
-const on = await page.locator('#e-cats .chip.on').innerText();
-if (!/Snacks/.test(on)) fail(`editor should have Snacks selected, got "${on}"`);
-else pass(`editor shows Snacks selected (${on})`);
+await page.waitForSelector('.sheet-wrap.open #e-type');
+const on = await page.locator('#e-type').innerText();
+if (!/Biscuits/.test(on) || !/Snacks/.test(on)) fail(`editor should show the Biscuits type in Snacks, got "${on}"`);
+else pass(`editor shows the type and its group (${on.replace(/\s+/g, ' ')})`);
 await page.locator('.sheet-back').click();
 await page.waitForSelector('.sheet-wrap.open', { state: 'detached' });
 

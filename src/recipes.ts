@@ -3,6 +3,7 @@
  * kept on the phone after the first load, so picking works offline.
  */
 import { canonical, isBasic, relatedCanon } from './ingredients.ts';
+import { dietOk } from './diets.ts';
 
 export interface Meal { id: string; name: string; area: string; category?: string; thumb: string; steps: string; ingredients: { name: string; measure: string }[]; }
 /** Only main meals: no sides (hummus), starters, desserts or breakfasts. Pork is left out. */
@@ -56,7 +57,7 @@ export async function fetchAllMeals(key: string, fetcher: typeof fetch = fetch):
 }
 
 /** One pantry item for recipes: its ingredients (several for a mixed can), whether it's expiring soon, its name. */
-export interface PantryIng { ingredients: string[]; expiring: boolean; name: string; }
+export interface PantryIng { ingredients: string[]; expiring: boolean; name: string; mix?: boolean; }
 /**
  * tier 1: you have the main ingredient and 70%+ of the ingredients. tier 2: 70%+ but the main ingredient must be bought.
  * tier 3: shown only when a cuisine has nothing better — "not a good match".
@@ -95,8 +96,8 @@ export function neededIngredients(meal: Meal) {
   needCache.set(meal, out);
   return out;
 }
-type Prepared = { tags: string[]; expiring: boolean; name: string }[];
-export const prep = (pantry: PantryIng[] | Prepared): Prepared => (pantry as any[]).map(p => 'tags' in p ? p : ({ tags: (p as PantryIng).ingredients.map(canonical).filter(Boolean), expiring: p.expiring, name: p.name })).filter(p => p.tags.length);
+type Prepared = { tags: string[]; expiring: boolean; name: string; mix?: boolean }[];
+export const prep = (pantry: PantryIng[] | Prepared): Prepared => (pantry as any[]).map(p => 'tags' in p ? p : ({ tags: (p as PantryIng).ingredients.map(canonical).filter(Boolean), expiring: p.expiring, name: p.name, mix: (p as PantryIng).mix })).filter(p => p.tags.length);
 
 export const GOOD_MATCH = 0.7;
 
@@ -105,8 +106,9 @@ export function scoreMeal(meal: Meal, pantry: PantryIng[] | Prepared): Scored | 
   if (!region) return null;
   const need = neededIngredients(meal);
   if (!need.length) return null;
-  // A mixed can (chickpeas + beans) can't be split: it only counts for a recipe that uses all of what's in it.
-  const usable = prep(pantry).filter(p => p.tags.length === 1 || p.tags.every(t => need.some(i => relatedCanon(t, i.c))));
+  // A mixed product (four bean mix) can't be split: it only counts for a recipe that uses at least 2 of what's in it.
+  // A normal Type covers every form of one food (tomatoes: whole, tinned, paste…), so any one form counts.
+  const usable = prep(pantry).filter(p => !p.mix || p.tags.filter(t => need.some(i => relatedCanon(t, i.c))).length >= 2);
   let have = 0; const missing: string[] = []; const rescue = new Set<string>(); const hits: Scored['hits'] = {};
   for (const i of need) {
     const all = usable.filter(p => p.tags.some(t => relatedCanon(t, i.c)));
@@ -128,24 +130,26 @@ const uses = (meal: Meal, chip: string) => neededIngredients(meal).some(i => rel
  * All options for one cuisine, best first. Tier 1 (main ingredient + 70%) first, then tier 2 (70%, buy the main one).
  * Only if a cuisine has neither, its closest recipes (tier 3, "not a good match"). Expiring food leads within each tier.
  */
-export function rankRegion(meals: Meal[], pantry: PantryIng[], region: Region, chip?: string): Scored[] {
+export function rankRegion(meals: Meal[], pantry: PantryIng[], region: Region, chip?: string, diets: string[] = []): Scored[] {
   const pp = prep(pantry);
   if (!pp.length) return [];
-  const all = meals.filter(m => isMain(m) && regionOf(m.area) === region && (!chip || uses(m, chip)))
+  const all = meals.filter(m => isMain(m) && regionOf(m.area) === region && (!chip || uses(m, chip)) && dietOk(m.ingredients.map(i => i.name), diets))
     .map(m => scoreMeal(m, pp)).filter((s): s is Scored => !!s && s.have > 0);
-  const order = (a: Scored, b: Scored) => a.tier - b.tier || b.rescue.length - a.rescue.length || Number(b.heroOk) - Number(a.heroOk) || b.ratio - a.ratio || b.have - a.have || a.meal.name.localeCompare(b.meal.name);
+  // Main ingredient in the pantry first (whatever the tier), then the best match, then expiring food used.
+  const order = (a: Scored, b: Scored) => Number(b.heroOk) - Number(a.heroOk) || a.tier - b.tier || b.rescue.length - a.rescue.length || b.ratio - a.ratio || b.have - a.have || a.meal.name.localeCompare(b.meal.name);
   const good = all.filter(s => s.tier < 3);
   return (good.length ? good : all).sort(order);
 }
 
 /** One card per cuisine. offset = which set (each shuffle is the next option in every cuisine). */
-export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string): Scored[] {
+export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string, diets: string[] = []): Scored[] {
   const out: Scored[] = [];
   for (const r of REGIONS) {
-    const list = rankRegion(meals, pantry, r.id, chip);
+    const list = rankRegion(meals, pantry, r.id, chip, diets);
     if (list.length) out.push(list[offset % list.length]);
   }
-  return out;
+  // Cards with the main ingredient in the pantry come first.
+  return out.sort((a, b) => Number(b.heroOk) - Number(a.heroOk) || a.tier - b.tier);
 }
 
 /** "Cook with" chips: the main-type ingredients in the pantry (proteins and legumes, plus peas). */

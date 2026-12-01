@@ -1,0 +1,75 @@
+/**
+ * AI Chef: personalised meals made from what's in the pantry. For now it uses the user's own AI key
+ * (Settings); at launch it moves behind the small server and becomes the paid feature.
+ * The AI only gets ingredient Types (no product names or prices). Its answer is checked here:
+ * "have" is worked out again from the pantry, and meals that break a diet filter are dropped.
+ */
+import { canonical, isBasic, relatedCanon } from './ingredients.ts';
+import { dietOk, DIETS } from './diets.ts';
+import type { Meal } from './recipes.ts';
+
+export const AI_PER_DAY = 3;
+export interface AiIngredient { name: string; qty: string; have: boolean; }
+export interface AiMeal {
+  id: string; name: string; cuisine: string; emoji: string; minutes: number;
+  main: string; mainHave: boolean; ingredients: AiIngredient[]; buy: string[]; swaps: string[]; steps: string[];
+  thumb?: string; // a matching recipe-book photo, if there is one
+}
+export interface ChefPantry { type: string; ings: string[]; expiring: boolean; }
+
+export function chefPrompt(pantry: ChefPantry[], o: { diets?: string[]; people?: number; spice?: string; avoid?: string[] }) {
+  const have = pantry.map(p => `${p.type}${p.expiring ? ' (use soon)' : ''}`);
+  const diets = (o.diets ?? []).map(d => DIETS.find(x => x.id === d)?.name ?? d);
+  return `You are a home cook helping an Australian family decide what to cook today.
+Ingredients at home: ${[...new Set(have)].join(', ')}.
+Assume they also have salt, pepper, oil and water.
+Suggest 3 different complete main meals (not sides, snacks or desserts), each built around a main ingredient they HAVE (meat, fish, eggs, legumes, paneer or tofu if possible).
+Use ingredients marked "use soon" first. Improvise with what they have; keep anything they must buy to 3 items or fewer per meal.
+Give simple swaps for anything missing where possible (e.g. "No cream? Use yoghurt").
+Serves ${o.people ?? 2}. Spice: ${o.spice ?? 'medium'}.${diets.length ? ` Must be: ${diets.join(', ')}. Never use ingredients that break these.` : ''}${o.avoid?.length ? ` Do not repeat: ${o.avoid.join(', ')}.` : ''}
+Vary the cuisines (e.g. Indian/Pakistani, Mediterranean, Asian, Aussie, Middle Eastern, Mexican).
+Return JSON only: {"meals":[{"name":string,"cuisine":string,"emoji":string,"minutes":number,"main":string,"ingredients":[{"name":string,"qty":string}],"swaps":[string],"steps":[string]}]}
+Keep steps short (5-8 steps). Ingredient names plain, e.g. "chickpeas", "onion".`;
+}
+
+/** Is a recipe ingredient covered by something in the pantry? */
+export function inPantry(name: string, pantry: ChefPantry[]) {
+  const c = canonical(name);
+  return !!c && pantry.some(p => p.ings.some(i => relatedCanon(canonical(i), c)));
+}
+
+/** A recipe-book photo for an AI meal with the same (or nearly the same) name. */
+export function photoFor(name: string, book: Meal[] = []): string | undefined {
+  const n = canonical(name);
+  if (!n) return undefined;
+  const exact = book.find(m => canonical(m.name) === n);
+  if (exact) return exact.thumb;
+  const words = n.split(' ').filter(w => w.length > 2);
+  if (words.length < 2) return undefined;
+  return book.find(m => { const b = canonical(m.name); return words.every(w => ` ${b} `.includes(` ${w} `)); })?.thumb;
+}
+
+/** Check and tidy the AI's answer. Unusable or diet-breaking meals are dropped. */
+export function parseChef(j: any, pantry: ChefPantry[], o: { diets?: string[]; book?: Meal[] } = {}): AiMeal[] {
+  const out: AiMeal[] = [];
+  for (const m of Array.isArray(j?.meals) ? j.meals : []) {
+    const name = String(m?.name ?? '').trim().slice(0, 80);
+    const ingredients: AiIngredient[] = (Array.isArray(m?.ingredients) ? m.ingredients : [])
+      .map((i: any) => ({ name: String(i?.name ?? i ?? '').trim().slice(0, 60), qty: String(i?.qty ?? '').trim().slice(0, 30) }))
+      .filter((i: { name: string }) => i.name)
+      .map((i: { name: string; qty: string }) => ({ ...i, have: isBasic(i.name) || inPantry(i.name, pantry) }));
+    const steps = (Array.isArray(m?.steps) ? m.steps : []).map((s: any) => String(s).trim()).filter(Boolean).slice(0, 12);
+    if (!name || ingredients.length < 2 || !steps.length) continue;
+    if (!dietOk(ingredients.map(i => i.name), o.diets)) continue;
+    const main = String(m?.main ?? '').trim() || ingredients[0].name;
+    out.push({
+      id: `ai-${Date.now().toString(36)}-${out.length}`, name, cuisine: String(m?.cuisine ?? '').trim().slice(0, 30), emoji: String(m?.emoji ?? '🍽️').trim().slice(0, 4) || '🍽️',
+      minutes: Math.max(5, Math.min(240, Math.round(+m?.minutes || 30))), main, mainHave: inPantry(main, pantry),
+      ingredients, buy: ingredients.filter(i => !i.have).map(i => i.name),
+      swaps: (Array.isArray(m?.swaps) ? m.swaps : []).map((s: any) => String(s).trim()).filter(Boolean).slice(0, 4), steps,
+      thumb: photoFor(name, o.book),
+    });
+  }
+  // Meals built on what they have come first.
+  return out.sort((a, b) => Number(b.mainHave) - Number(a.mainHave) || a.buy.length - b.buy.length).slice(0, 3);
+}

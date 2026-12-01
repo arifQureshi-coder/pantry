@@ -1,3 +1,6 @@
+import { guessType, typeIngredients, typeById, FOOD_TYPES } from '../src/foodtypes.ts';
+import { dietOk } from '../src/diets.ts';
+import { parseChef, chefPrompt, photoFor } from '../src/aichef.ts';
 import { cleanName, mapIngredient, mapIngredients, related, isBasic, fixKey, INGREDIENT_NAMES } from '../src/ingredients.ts';
 import { parseMeal, scoreMeal, rankRegion, pickCards, cookWith, regionOf, splitSteps, fetchAllMeals, neededIngredients, heroKind, isMain, type Meal, type PantryIng } from '../src/recipes.ts';
 
@@ -132,13 +135,13 @@ const legumes = [P('lentil', false, 'Lentils'), P('chickpea', false, 'Chickpeas'
 const chilli = scoreMeal(byName('Vegetarian Chilli'), legumes)!;
 check(!!chilli.hits['kidney bean'] && chilli.heroOk, 'veg chilli: kidney beans count as in stock (the main ingredient)', JSON.stringify(chilli.hits));
 const legCards = pickCards(meals, [...legumes, P('bell pepper'), P('chilli powder')]).map(c => `${c.region}:${c.meal.name}:${c.tier}`);
-eq(legCards, ['med:Beef Lasagne:3', 'aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'asian:Honey Lemon Chicken Wings:3'],
-  'legumes in stock: chilli and chana masala are ready; wings and lasagne only as "not a good match" where nothing else fits');
+eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'med:Beef Lasagne:3', 'asian:Honey Lemon Chicken Wings:3'],
+  'legumes in stock: chilli and chana masala (main ingredient in stock) come first; wings and lasagne only as "not a good match"');
 const desi = rankRegion(meals, legumes, 'desi').map(s => s.meal.name);
 check(desi[0] === 'Chana Masala' && !desi.some(n => /Karahi/.test(n)), 'Indian / Pakistani: built around chickpeas; karahi (needs chicken, 2 of 7) not shown', desi.join(', '));
 
 // Mixed can: only for recipes that need all of it.
-const mixed = [P(['chickpea', 'kidney bean'], false, 'Chickpea & Bean Can'), P('onion'), P('rice'), P('chopped tomato'), P('garlic'), P('garam masala')];
+const mixed = [{ ...P(['chickpea', 'kidney bean'], false, 'Chickpea & Bean Can'), mix: true }, P('onion'), P('rice'), P('chopped tomato'), P('garlic'), P('garam masala')];
 eq(scoreMeal(byName('Chana Masala'), mixed)!.hits['chickpea'], undefined, 'mixed can: not used for a chickpea-only recipe');
 eq(scoreMeal(byName('Rajma Chawal'), mixed)!.have, 4, 'mixed can: used for a recipe with both chickpeas and kidney beans');
 eq(scoreMeal(byName('Chana Masala'), [...mixed, P('chickpea', false, 'Chickpeas')])!.hits['chickpea']?.name, 'Chickpeas', 'mixed can: a separate can of chickpeas still counts');
@@ -153,6 +156,51 @@ const s0 = pickCards(meals, pantry, 0).map(c => c.meal.name), s1 = pickCards(mea
 check(JSON.stringify(s0) !== JSON.stringify(s1) && JSON.stringify(pickCards(meals, pantry, 0).map(c => c.meal.name)) === JSON.stringify(s0), 'sets: set 2 differs and set 1 comes back the same', `${s0} | ${s1}`);
 eq(pickCards(meals, []), [], 'cards: empty pantry, no cards');
 eq(pickCards(meals, [P('salt')]), [], 'cards: nothing in common, no cards');
+
+// ---------- Types: picked from the name ----------
+const types: [string, string | undefined][] = [
+  ['WW Beef Mince 500g', 'beef-mince'], ['Chicken Wings 1kg', 'chicken'], ['Mission Wraps 8pk', 'wraps'], ['Diced Tomatoes 400g', 'tomatoes'], ['Tomato Paste 140g', 'tomatoes'],
+  ['Chickpeas & Kidney Beans 400g', 'mixed-beans'], ['Four Bean Mix', 'mixed-beans'], ['KIDNEY BNS 400G', 'kidney-beans'], ['Masoor Dal', 'lentils'], ['Toor Dal', 'dal'],
+  ['Tim Tams', 'biscuits'], ['Coca Cola 1.25L', 'soft-drinks'], ['Sparkling Water 10pk', 'water'], ['Orange Juice 2L', 'juice'], ['Toilet Paper 24pk', 'paper'],
+  ['Dishwashing Liquid', 'cleaning'], ['Frozen Peas 1kg', 'peas'], ['Baby Spinach', 'greens'], ['Full Cream Milk 2L', 'milk'], ['Sourdough Loaf', 'bread'],
+  ['Potato Chips 175g', 'chips'], ['Chicken Noodle Soup', 'soup'], ['Garlic Bread', 'ready-meals'], ['Naan Bread', 'flatbread'], ['Hummus 200g', 'dips'],
+  ['Pork Chops', 'pork'], ['Halloumi', 'soft-cheese'], ['Ice Cream 2L', 'ice-cream'], ['Croissants 4pk', 'cakes'], ['Mixed Vegetables Frozen', 'mixed-veg'], ['Weet-Bix', 'cereal'],
+  ['Mystery Thing', undefined],
+];
+for (const [n, want] of types) eq(guessType(n)?.id, want, `type: ${n} → ${want ?? '(none)'}`);
+check(FOOD_TYPES.length >= 140 && new Set(FOOD_TYPES.map(t => t.id)).size === FOOD_TYPES.length, 'type list: about 140 types, no duplicates', String(FOOD_TYPES.length));
+eq(guessType('WW Beef Mince 500g', { [fixKey('WW Beef Mince 500g')]: 'lamb-mince' })?.id, 'lamb-mince', 'type: user choice remembered for the product');
+const halloumi = { id: 'ct-1', name: 'Halloumi', icon: '⭐', group: 'dairy', ings: [], custom: true };
+eq(guessType('Lemnos Halloumi 180g', {}, [halloumi])?.id, 'ct-1', 'type: your own type is picked by name');
+eq(typeIngredients(halloumi), ['halloumi'], 'your own type: its name is used for recipes');
+eq(typeIngredients({ ...halloumi, name: 'Smoked Paprika', worksLike: 'chilli-powder' }), ['smoked paprika', 'chilli powder', 'paprika', 'cayenne pepper', 'chilli flake'], 'your own type: "works like" adds that type\'s ingredients');
+const tomPantry: PantryIng[] = [{ ingredients: typeById('tomatoes')!.ings, expiring: false, name: 'Tomatoes' }, P('minced beef'), P('onion'), P('garlic'), P('spaghetti')];
+eq(scoreMeal(byName('Spag Bol'), tomPantry)!.have, 5, 'Tomatoes type covers chopped tomatoes in a recipe');
+
+// ---------- diet filters ----------
+check(!dietOk(['Bacon', 'Eggs'], ['halal']) && !dietOk(['Beef', 'Red Wine'], ['halal']) && dietOk(['Chicken', 'White Wine Vinegar'], ['halal']), 'halal: no pork or alcohol (wine vinegar is fine)');
+check(!dietOk(['Prawns'], ['kosher']) && !dietOk(['Beef', 'Butter'], ['kosher']) && dietOk(['Beef', 'Onion'], ['kosher']) && dietOk(['Beef', 'Butter Beans'], ['kosher']), 'kosher: no shellfish, no meat with dairy');
+check(!dietOk(['Chicken Stock', 'Rice'], ['vegetarian']) && dietOk(['Kidney Beans', 'Rice'], ['vegetarian']), 'vegetarian: no meat or meat stock; kidney beans are fine');
+check(!dietOk(['Eggs', 'Rice'], ['vegan']) && !dietOk(['Honey', 'Oats'], ['vegan']) && dietOk(['Coconut Milk', 'Chickpeas'], ['vegan']), 'vegan: no eggs, dairy or honey; coconut milk is fine');
+check(!dietOk(['Cashew Nuts'], ['nut-free']) && dietOk(['Butternut Squash', 'Nutmeg', 'Coconut'], ['nut-free']), 'nut-free: no nuts; butternut, nutmeg, coconut are fine');
+check(!dietOk(['Plain Flour'], ['gluten-free']) && !dietOk(['Spaghetti'], ['gluten-free']) && dietOk(['Cornflour', 'Rice Noodles', 'Tamari'], ['gluten-free']), 'gluten-free: no flour or pasta; cornflour and rice noodles are fine');
+check(!dietOk(['Butter'], ['dairy-free']) && dietOk(['Peanut Butter', 'Coconut Cream'], ['dairy-free']), 'dairy-free: no butter; peanut butter and coconut cream are fine');
+check(rankRegion(meals, pantry, 'med', undefined, ['vegetarian']).every(s => !/Beef/.test(s.meal.name)), 'diet filter applies to recipe-book picks');
+
+// ---------- AI Chef ----------
+const chefPantry = [{ type: 'Chickpeas', ings: ['chickpea'], expiring: true }, { type: 'Onions', ings: ['onion'], expiring: false }, { type: 'Tomatoes', ings: typeById('tomatoes')!.ings, expiring: false }];
+const prompt = chefPrompt(chefPantry, { diets: ['halal'], people: 4, spice: 'hot' });
+check(/Chickpeas \(use soon\)/.test(prompt) && /Must be: Halal/.test(prompt) && /Serves 4/.test(prompt) && !/\$|price/i.test(prompt), 'AI prompt: types only, expiring first, diet, servings; no prices');
+const aiAnswer = { meals: [
+  { name: 'Chana Masala', cuisine: 'Indian', emoji: '🍛', minutes: 30, main: 'chickpeas', ingredients: [{ name: 'chickpeas', qty: '400g' }, { name: 'onion', qty: '1' }, { name: 'tomatoes', qty: '2' }, { name: 'coriander', qty: 'handful' }, { name: 'salt', qty: '' }], swaps: ['No coriander? Use parsley'], steps: ['Fry onion', 'Add rest'] },
+  { name: 'Pork Stew', cuisine: 'British', emoji: '🍲', minutes: 60, main: 'pork', ingredients: [{ name: 'pork', qty: '1kg' }, { name: 'onion', qty: '1' }], steps: ['Cook'] },
+  { name: 'Broken', ingredients: [] },
+] };
+const parsed = parseChef(aiAnswer, chefPantry, { diets: ['halal'], book: meals });
+eq(parsed.map(m => m.name), ['Chana Masala'], 'AI answer: diet-breaking (pork) and broken meals are dropped');
+eq([parsed[0].mainHave, parsed[0].buy], [true, ['coriander']], 'AI answer: "have" worked out from the pantry, not trusted from AI; basics not to buy');
+eq(parsed[0].thumb, 'https://www.themealdb.com/images/media/meals/12.jpg', 'AI meal gets the recipe-book photo of the same dish');
+eq(photoFor('Spicy Moon Stew', meals), undefined, 'no matching photo: illustrated card instead');
 
 // ---------- loading recipes ----------
 const urls: string[] = [];

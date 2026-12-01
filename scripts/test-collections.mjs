@@ -51,6 +51,7 @@ const makeOldDb = (version, rows) => page.evaluate(({ version, rows }) => new Pr
   r.onsuccess = () => { r.result.close(); res(); };
   r.onerror = () => rej(r.error);
 }), { version, rows });
+const openMore = async () => { await page.waitForSelector('#e-more'); if (await page.locator('#e-more').getAttribute('open') === null) await page.locator('#e-more summary').click(); };
 const expandAll = async () => { while (await page.locator('.cat-group.closed .cat-h').count()) await page.locator('.cat-group.closed .cat-h').first().click(); };
 const now = new Date();
 const prev = new Date(now.getFullYear(), now.getMonth() - 1, 10);
@@ -77,7 +78,7 @@ await makeOldDb(3, {
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 let m = await readDb();
-check(m.version === 7, 'v3 database upgraded to v7', `got ${m.version}`);
+check(m.version === 8, 'v3 database upgraded to v8', `got ${m.version}`);
 check(m.items.length === 2 && m.items.every(i => i.collectionId === 'regular' && !i.boughtOn), 'old items kept, moved to Regular, no bought-on date');
 check(m.purchases.every(p => p.collectionId === 'regular') && m.events.every(e => e.collectionId === 'regular'), 'old spend and waste history moved to Regular');
 check(m.collections.some(c => c.id === 'regular' && c.name === 'Regular'), 'Regular collection exists');
@@ -98,9 +99,12 @@ await makeOldDb(4, {
   events: [{ id: 'e4', itemId: 'i4', name: 'Brie', categoryId: 'dairy', collectionId: 'col-x', type: 'used', at: Date.now(), unitPrice: 8, quantity: 1 }],
 });
 await page.goto(BASE, { waitUntil: 'networkidle' });
+await page.waitForSelector('#col-filter');
+check(await page.locator('.tile').count() === 0, 'home shows Regular by default: the Guests-only item is hidden');
+await page.locator('#col-filter').selectOption('all');
 await page.waitForSelector('.tile');
 m = await readDb();
-check(m.version === 7 && m.items.length === 1 && m.collections.length === 2, 'v4 database upgraded to v7 with items and collections kept');
+check(m.version === 8 && m.items.length === 1 && m.collections.length === 2, 'v4 database upgraded to v8 with items and collections kept');
 check(m.purchases[0].boughtAt === midday(prevISO) && m.events[0].boughtAt === midday(prevISO), 'v4 records dated by the item\'s bought-on date');
 check(await page.locator('[data-view=grid].on').count() === 1, 'old saved "grouped" view setting now opens on Grid');
 
@@ -108,7 +112,7 @@ check(await page.locator('[data-view=grid].on').count() === 1, 'old saved "group
 await wipe();
 await page.goto(BASE + '?demo', { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
-check(await page.locator('#col-filter').inputValue() === 'all', 'collection dropdown defaults to All collections');
+check(await page.locator('#col-filter').inputValue() === 'regular', 'collection dropdown defaults to Regular');
 const colOpts = await page.locator('#col-filter option').allInnerTexts();
 check(colOpts.join('|') === 'All collections|Regular|Guests – Dec', 'dropdown lists All collections plus every collection', colOpts.join('|'));
 check(await page.locator('.col-chips').count() === 0, 'old collection button row is gone');
@@ -132,7 +136,7 @@ check(/Guests/.test(prawnSub), 'under All collections, non-Regular items show th
 
 // ---------- 3. Move an item to another collection, bought last month ----------
 await page.locator('.item', { hasText: 'Spaghetti' }).click();
-await page.waitForSelector('#e-col');
+await openMore(); await page.waitForSelector('#e-col');
 check(await page.locator('#e-col').inputValue() === 'regular', 'editor shows Regular');
 check(await page.locator('#e-bought').count() === 1, 'editor has a bought-on field');
 await page.locator('#e-col').selectOption('__new__');
@@ -161,7 +165,8 @@ await closed();
 await page.locator('[data-tab=stats]').click();
 await page.waitForSelector('#st-period');
 check(await page.locator('.col-stats').count() === 0, 'stacked per-collection sections removed');
-check(await page.locator('#st-col').inputValue() === 'all' && await page.locator('#st-cat').inputValue() === 'all' && await page.locator('#st-period').inputValue() === 'all', 'stats dropdowns default to All / All / All time');
+check(await page.locator('#st-col').inputValue() === 'regular' && await page.locator('#st-cat').inputValue() === 'all' && await page.locator('#st-period').inputValue() === 'all', 'stats dropdowns default to Regular / All / All time');
+await page.locator('#st-col').selectOption('all');
 const periods = await page.locator('#st-period option').allInnerTexts();
 check(periods.slice(0, 4).join('|') === 'This week|This month|Last month|Last 3 months' && periods.includes(prevLabel) && periods.slice(-2).join('|') === 'All time|Custom…', 'period options: week, month, last month, last 3 months, earlier months, all time, custom', periods.join('|'));
 const spent = () => page.locator('#st-spent').innerText();
@@ -289,14 +294,14 @@ await expandAll();
 names = await page.locator('.item .name').allInnerTexts();
 check(names.length === 2 && names.includes('Party Pies'), 'receipt items added to the new collection', names.join(', '));
 await page.locator('.item', { hasText: 'Party Pies' }).click();
-await page.waitForSelector('#e-bought');
+await openMore(); await page.waitForSelector('#e-bought');
 check(await page.locator('#e-bought').inputValue() === '2026-11-14', 'receipt item has the bought-on date');
 await page.locator('.sheet-back').click();
 
 // ---------- 7. Manual add: collection defaults to Regular, date blank ----------
 await page.locator('#fab').click();
 await page.locator('[data-a=manual]').click();
-await page.waitForSelector('#e-col');
+await openMore(); await page.waitForSelector('#e-col');
 check(await page.locator('#e-col').inputValue() === 'regular' && await page.locator('#e-bought').inputValue() === '', 'manual add defaults to Regular with no date');
 
 // ---------- 8. Dates to check: No expiry / clearing / setting a date removes the item ----------
@@ -319,6 +324,7 @@ check(await toCheck() === 'none', '"No expiry" in Dates to check removes the las
 await wipe();
 await page.goto(BASE + '?demo&shot=dates', { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
+await page.locator('#col-filter').selectOption('all');
 await page.locator('#sel-btn').click();
 await page.waitForSelector('#sel-bar');
 check(await page.locator('.cat-group.closed').count() === 0 && await page.locator('.item .sel-check').count() === 11, 'Select from Grid shows every item with a tick box');
@@ -380,7 +386,8 @@ const prawnShop = m.find(x => /Prawns/.test(x.name));
 check(prawnShop?.collectionId === 'col-guests', 'used-up guest item lands on the shopping list under Guests', JSON.stringify(prawnShop));
 await page.locator('[data-tab=shopping]').click();
 await page.waitForSelector('#shop-col');
-check(await page.locator('#shop-col').inputValue() === 'all', 'shopping dropdown defaults to All collections');
+check(await page.locator('#shop-col').inputValue() === 'regular', 'shopping dropdown defaults to Regular');
+await page.locator('#shop-col').selectOption('all');
 const heads = await page.locator('.shop-group h3').allInnerTexts();
 check(heads.length === 2 && /Regular/i.test(heads[0]) && /Guests/i.test(heads[1]), 'shopping list grouped by collection (old items under Regular)', heads.join(' | '));
 await page.locator('#shop-col').selectOption('col-guests');

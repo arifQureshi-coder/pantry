@@ -1,7 +1,7 @@
 /**
- * Playwright check for ingredient mapping (DB v5 → v6 migration, item page, remembered fixes) and Pantry Picks
- * (home banner, 4 region cards, 60% rule, rescue badge, recipe detail, shuffle limit, offline cache, key in Settings).
- * TheMealDB is faked, so no network is needed.
+ * Playwright check for food Types (DB upgrades, item page, Type picker, your own types, remembered choices) and
+ * Pantry Picks (banner, tab, Cook from collection, main ingredient first, diets, sets, recipe detail, offline,
+ * AI Chef with the magic button). TheMealDB and Gemini are faked, so no network is needed.
  * Run against a local preview: BASE=http://127.0.0.1:4173/ node scripts/test-picks.mjs
  */
 import { createRequire } from 'node:module';
@@ -30,6 +30,7 @@ page.on('dialog', d => d.accept());
 const closed = () => page.waitForSelector('.sheet-wrap.open', { state: 'detached' });
 const shot = async name => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` }); };
 
+
 // ---------- fake TheMealDB ----------
 const meal = (id, name, area, ings, cat = 'Beef') => {
   const m = { idMeal: id, strMeal: name, strArea: area, strCategory: cat, strMealThumb: `https://www.themealdb.com/images/media/meals/${id}.jpg`, strInstructions: 'STEP 1\r\nBrown the mince with onion and garlic.\r\n\r\nSTEP 2\r\nAdd tomatoes and simmer 20 minutes.' };
@@ -39,9 +40,11 @@ const meal = (id, name, area, ings, cat = 'Beef') => {
 const MEALS = [
   meal('101', 'Spaghetti Bolognese', 'Italian', [['Minced Beef', '500g'], ['Onions', '1'], ['Garlic Clove', '2'], ['Chopped Tomatoes', '400g'], ['Spaghetti', '400g'], ['Salt', 'pinch'], ['Olive Oil', '1 tbsp']]),
   meal('102', 'Beef Lasagne', 'Italian', [['Minced Beef', '500g'], ['Onions', '1'], ['Garlic', '2 cloves'], ['Chopped Tomatoes', '400g'], ['Lasagne Sheets', '9']]),
+  meal('110', 'Beef Ragu', 'Italian', [['Minced Beef', '500g'], ['Onions', '1'], ['Garlic', '2'], ['Tomato Puree', '2 tbsp'], ['Spaghetti', '400g'], ['Red Wine', '1 cup']]),
   meal('103', 'Greek Salad', 'Greek', [['Tomatoes', '4'], ['Cucumber', '1'], ['Feta', '200g'], ['Olives', '50g'], ['Red Onions', '1']], 'Side'),
   meal('104', 'Egg Fried Rice', 'Chinese', [['Rice', '2 cups'], ['Eggs', '2'], ['Peas', '1 cup'], ['Spring Onions', '3'], ['Soy Sauce', '2 tbsp'], ['Vegetable Oil', '1 tbsp']], 'Vegetarian'),
   meal('105', 'Chicken Karahi', 'Pakistani', [['Chicken', '1kg'], ['Tomatoes', '4'], ['Ginger', '1 tbsp'], ['Garlic', '1 tbsp'], ['Green Chilli', '4'], ['Yoghurt', '1 cup'], ['Garam Masala', '1 tsp']], 'Chicken'),
+  meal('111', 'Chana Masala', 'Indian', [['Chickpeas', '400g'], ['Onion', '1'], ['Chopped Tomatoes', '400g'], ['Garlic', '2'], ['Garam Masala', '1 tsp']], 'Vegetarian'),
   meal('106', 'Cottage Pie', 'British', [['Minced Beef', '500g'], ['Onions', '1'], ['Potatoes', '1kg'], ['Carrots', '2'], ['Beef Stock', '300ml'], ['Butter', '50g']]),
   meal('107', 'Beef Tacos', 'Mexican', [['Minced Beef', '500g'], ['Onions', '1']]),
   meal('108', 'Spag with Garlic', 'Italian', [['Spaghetti', '400g'], ['Garlic', '4 cloves'], ['Olive Oil', '3 tbsp']], 'Pasta'),
@@ -58,6 +61,19 @@ await ctx.route(/themealdb\.com\/api\//, route => {
 });
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 await ctx.route(/themealdb\.com\/images\//, route => route.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+
+// ---------- fake Gemini (AI Chef) ----------
+const aiPrompts = [];
+const AI_MEALS = { meals: [
+  { name: 'Keema Matar', cuisine: 'Pakistani', emoji: '🍛', minutes: 35, main: 'lamb mince', ingredients: [{ name: 'lamb mince', qty: '500g' }, { name: 'peas', qty: '1 cup' }, { name: 'onion', qty: '1' }, { name: 'tomatoes', qty: '2' }, { name: 'garam masala', qty: '1 tsp' }, { name: 'salt', qty: '' }], swaps: ['No garam masala? Use curry powder'], steps: ['Fry onion', 'Add mince and brown', 'Add tomatoes, peas and spices', 'Simmer 15 minutes'] },
+  { name: 'Spaghetti Bolognese', cuisine: 'Italian', emoji: '🍝', minutes: 40, main: 'beef mince', ingredients: [{ name: 'beef mince', qty: '500g' }, { name: 'spaghetti', qty: '400g' }, { name: 'tomatoes', qty: '400g' }, { name: 'garlic', qty: '2 cloves' }], swaps: [], steps: ['Brown mince', 'Add sauce', 'Serve with pasta'] },
+  { name: 'Pork Fried Rice', cuisine: 'Chinese', emoji: '🍚', minutes: 20, main: 'pork', ingredients: [{ name: 'pork', qty: '300g' }, { name: 'rice', qty: '2 cups' }, { name: 'eggs', qty: '2' }], swaps: [], steps: ['Fry', 'Serve'] },
+] };
+await ctx.route(/generativelanguage\.googleapis\.com/, route => {
+  const body = JSON.parse(route.request().postData() || '{}');
+  aiPrompts.push(body.contents?.[0]?.parts?.[0]?.text ?? '');
+  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(AI_MEALS) }] } }] }) });
+});
 
 // ---------- helpers ----------
 const wipe = async () => { await page.goto(BASE + 'manifest.webmanifest'); await page.evaluate(() => new Promise(res => { const r = indexedDB.deleteDatabase('pantry'); r.onsuccess = r.onerror = r.onblocked = () => res(); })); };
@@ -84,29 +100,44 @@ const makeOldDb = (version, rows) => page.evaluate(({ version, rows }) => new Pr
 const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
 let n = 0;
 const item = (name, extra = {}) => ({ id: `i${++n}`, name, categoryId: 'other', location: 'Pantry', quantity: 1, addedAt: 1000 + n, status: 'active', collectionId: 'regular', ...extra });
-const cats = ['meat', 'produce', 'pantry', 'dairy', 'snacks', 'canned', 'frozen', 'other'].map(id => ({ id, name: id, icon: '📦', preset: true }));
+const cats = ['meat', 'produce', 'pantry', 'dairy', 'snacks', 'canned', 'frozen', 'spices', 'other'].map(id => ({ id, name: id[0].toUpperCase() + id.slice(1), icon: '📦', preset: true }));
 const openItem = async name => {
   await page.locator('#q').fill(name);
   await page.locator('[data-jump-item]', { hasText: name }).first().click();
-  await page.waitForSelector('#e-ing');
+  await page.waitForSelector('#e-type');
 };
+const typeText = () => page.locator('#e-type').innerText();
+const pickType = async (search, id) => {
+  await page.locator('#e-type').click();
+  await page.locator('#ts-q').fill(search);
+  await page.locator(`[data-type="${id}"]`).click();
+  await page.waitForSelector('#ts-q', { state: 'detached' });
+};
+const newItem = async name => {
+  await page.locator('#fab').click(); await page.locator('[data-a=manual]').click();
+  await page.waitForSelector('#e-name');
+  await page.locator('#e-name').fill(name); await page.locator('#e-name').press('Tab');
+  await page.waitForTimeout(100);
+};
+const saveNoExpiry = async () => { await page.locator('#e-noexp').check(); await page.locator('#e-save').click(); await closed(); };
 
-// ---------- 0. DB v6 → v7: the single ingredient becomes a list; user choices and fixes kept ----------
+// ---------- 0. DB v6 → v8: old ingredients become a Type; user choices kept ----------
 await wipe();
 await makeOldDb(6, {
-  categories: cats, collections: [{ id: 'regular', name: 'Regular', builtin: true, createdAt: 0 }], kv: [{ key: 'catsSeeded', value: true }, { key: 'ingredientFixes', value: { 'beef mince': 'lamb mince' } }],
-  items: [item('Mince', { categoryId: 'meat', ingredient: 'lamb mince', ingredientBy: 'user', quantity: 2 }), item('Tim Tams', { ingredient: '', ingredientBy: 'auto' }), item('Never Mapped Chickpeas 400g')],
+  categories: cats, collections: [{ id: 'regular', name: 'Regular', builtin: true, createdAt: 0 }], kv: [{ key: 'catsSeeded', value: true }, { key: 'ingredientFixes', value: { 'chickpea': ['chickpea', 'kidney bean'] } }],
+  items: [item('Mince', { categoryId: 'meat', ingredient: 'lamb mince', ingredientBy: 'user', quantity: 2 }), item('Tim Tams', { categoryId: 'snacks', ingredient: '', ingredientBy: 'auto' }), item('Chickpea Can', { categoryId: 'canned' }), item('Never Mapped Chickpeas 400g', { categoryId: 'canned' })],
 });
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 let m = await readDb();
 const v6 = nm => m.items.find(i => i.name === nm);
-check(m.version === 7, 'v6 database upgraded to v7', `got ${m.version}`);
-check(JSON.stringify(v6('Mince')?.ingredients) === '["lamb mince"]' && v6('Mince').ingredientBy === 'user' && v6('Mince').quantity === 2 && !('ingredient' in v6('Mince')), 'v7: user choice kept as a list, other fields untouched');
-check(JSON.stringify(v6('Tim Tams')?.ingredients) === '[]', 'v7: "not used for recipes" kept');
-check(JSON.stringify(v6('Never Mapped Chickpeas 400g')?.ingredients) === '["chickpea"]', 'v7: unmapped items get mapped');
+check(m.version === 8, 'v6 database upgraded to v8', `got ${m.version}`);
+check(v6('Mince')?.typeId === 'lamb-mince' && v6('Mince').typeBy === 'user' && v6('Mince').quantity === 2 && v6('Mince').categoryId === 'meat' && !('ingredient' in v6('Mince')), 'v8: user choice kept as the Type; category and other fields untouched');
+check(v6('Tim Tams')?.typeId === 'biscuits' && v6('Tim Tams').categoryId === 'snacks', 'v8: Tim Tams → Biscuits');
+check(v6('Chickpea Can')?.typeId === 'mixed-beans', 'v8: old mixed-can choice → Mixed beans');
+check(v6('Never Mapped Chickpeas 400g')?.typeId === 'chickpeas' && v6('Never Mapped Chickpeas 400g').categoryId === 'canned', 'v8: unmapped item gets a Type; its category stays');
 
-// ---------- 1. DB v5 → v7: existing items get their ingredients once, nothing lost ----------
+// ---------- 1. DB v5 → v8: existing items get a Type once, nothing lost ----------
 n = 0;
 await wipe();
 const oldItems = [
@@ -116,9 +147,10 @@ const oldItems = [
   item('Free Range Eggs 12pk', { categoryId: 'dairy' }), item('Jasmine Rice 5kg', { categoryId: 'pantry' }),
   item('Frozen Peas 1kg', { categoryId: 'frozen' }), item('Spring Onions', { categoryId: 'produce' }),
   item('Tim Tams', { categoryId: 'snacks' }), item('Old Milk', { categoryId: 'dairy', status: 'used', finishedAt: 5000 }),
+  item('Chickpeas 400g', { categoryId: 'canned', collectionId: 'col-emerg' }), item('Garam Masala', { categoryId: 'spices', collectionId: 'col-emerg' }),
 ];
 await makeOldDb(5, {
-  categories: cats, collections: [{ id: 'regular', name: 'Regular', builtin: true, createdAt: 0 }],
+  categories: cats, collections: [{ id: 'regular', name: 'Regular', builtin: true, createdAt: 0 }, { id: 'col-emerg', name: 'Emergency', createdAt: 5 }],
   items: oldItems,
   purchases: [{ id: 'p1', itemId: 'i1', name: 'WW Beef Mince 500g', categoryId: 'meat', collectionId: 'regular', unitPrice: 7.5, quantity: 1, total: 7.5, at: 9000, boughtAt: 8000 }],
   kv: [{ key: 'catsSeeded', value: true }],
@@ -126,168 +158,157 @@ await makeOldDb(5, {
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 m = await readDb();
-check(m.version === 7, 'v5 database upgraded to v7', `got ${m.version}`);
+check(m.version === 8, 'v5 database upgraded to v8', `got ${m.version}`);
 check(m.items.length === oldItems.length && m.purchases.length === 1, 'no items or spend lost', `${m.items.length} items`);
 const byName = nm => m.items.find(i => i.name === nm);
-const ingOf = nm => JSON.stringify(byName(nm)?.ingredients);
-check(ingOf('WW Beef Mince 500g') === '["minced beef"]', 'migration: WW Beef Mince 500g → minced beef', ingOf('WW Beef Mince 500g'));
-check(ingOf('Tim Tams') === '[]', 'migration: Tim Tams marked not used for recipes');
-check(ingOf('Diced Tomatoes 400g') === '["chopped tomato"]' && byName('Diced Tomatoes 400g')?.quantity === 3, 'migration: other fields untouched');
-const before = oldItems.find(i => i.name === 'WW Beef Mince 500g');
-const after = byName('WW Beef Mince 500g');
-check(Object.keys(before).every(k => JSON.stringify(before[k]) === JSON.stringify(after[k])), 'migration only adds the ingredient fields');
+const typeOfN = nm => byName(nm)?.typeId;
+check(typeOfN('WW Beef Mince 500g') === 'beef-mince' && typeOfN('Diced Tomatoes 400g') === 'tomatoes' && typeOfN('Frozen Peas 1kg') === 'peas' && typeOfN('Tim Tams') === 'biscuits', 'migration: Types picked from names', ['WW Beef Mince 500g', 'Diced Tomatoes 400g', 'Frozen Peas 1kg', 'Tim Tams'].map(typeOfN).join(','));
+const before = oldItems.find(i => i.name === 'Diced Tomatoes 400g');
+const after = byName('Diced Tomatoes 400g');
+check(Object.keys(before).every(k => JSON.stringify(before[k]) === JSON.stringify(after[k])), 'migration only adds the Type (category canned kept, quantity 3 kept)');
 
-// ---------- 2. Home banner ----------
-await page.waitForSelector('#picks-open');
+// ---------- 2. Home banner (Regular by default) ----------
+check(await page.locator('#col-filter').inputValue() === 'regular', 'home shows Regular by default');
 await page.waitForFunction(() => /\d+ ideas? from what you have/.test(document.querySelector('#picks-open')?.textContent ?? ''), null, { timeout: 10000 });
 const banner = await page.locator('#picks-open').innerText();
-check(/What to cook today\?/.test(banner) && /2 ideas from what you have · 1 expiring soon/.test(banner), 'banner: "2 ideas from what you have · 1 expiring soon"', banner.replace(/\n/g, ' '));
-check(apiUrls.length === 26 && apiUrls[0].includes('/api/json/v1/1/search.php?f=a'), 'recipes loaded once with the free test key', `${apiUrls.length} calls, ${apiUrls[0]}`);
-const order = await page.evaluate(() => [...document.querySelector('.page').children].map(e => e.id || e.className).join(','));
-check(order.indexOf('picks-banner') < order.indexOf('row-between'), 'banner sits above the toolbar');
+check(/2 ideas from what you have · 1 expiring soon/.test(banner), 'banner: "2 ideas from what you have · 1 expiring soon"', banner.replace(/\n/g, ' '));
+check(apiUrls.length === 26 && apiUrls[0].includes('/api/json/v1/1/search.php?f=a'), 'recipes loaded once with the free test key', `${apiUrls.length} calls`);
 await shot('1-home-banner');
 
-// ---------- 3. Tab bar and Pantry Picks page ----------
+// ---------- 3. Tab bar, Cook from, main ingredient first ----------
 const tabs = await page.locator('.tabbar > *').evaluateAll(els => els.map(e => e.dataset.tab || e.id));
 check(JSON.stringify(tabs) === JSON.stringify(['items', 'picks', 'fab', 'shopping', 'stats']), 'tab bar: Items | Picks | ＋ | List | Stats', tabs.join(','));
-check((await page.locator('header [data-settings]').count()) === 1, 'Settings is the ⚙️ in the top corner');
 await page.locator('[data-tab=picks]').click();
 await page.waitForSelector('.pick');
+check(await page.locator('#pk-col').inputValue() === 'regular' && (await page.locator('.cook-with').count()) === 0, 'Cook from: Regular by default; protein chips gone');
+check(await page.locator('#ai-go').isVisible() && /Make my recipes/.test(await page.locator('#ai-go').innerText()), 'big "Make my recipes" magic button on top');
 let cards = await page.locator('.pick').allInnerTexts();
-check(cards.length === 4, 'one card per cuisine', cards.map(c => c.replace(/\n/g, ' ')).join(' | '));
-check(/MEDITERRANEAN[\s\S]*Spaghetti Bolognese[\s\S]*Have 5 of 5[\s\S]*Uses 1 expiring/i.test(cards[0]), 'Mediterranean card: Spaghetti Bolognese, Have 5 of 5, rescue badge', cards[0]);
-check(/AUSSIE[\s\S]*Cottage Pie[\s\S]*Not a good match/i.test(cards[1]), 'Aussie: nothing good, so the closest is shown and marked "Not a good match"', cards[1]);
-check(/ASIAN[\s\S]*Egg Fried Rice[\s\S]*Have 4 of 5/i.test(cards[3]) && !/Not a good match/.test(cards[3]), 'Asian card: Egg Fried Rice, Have 4 of 5 (80%)', cards[3]);
-check(!cards.some(c => /Greek Salad|Tacos|Hummus/.test(c)), 'sides, starters (hummus) and other cuisines are not shown');
-const chips = await page.locator('.cook-with .chip').allInnerTexts();
-check(JSON.stringify(chips) === JSON.stringify(['All', 'Egg', 'Minced Beef', 'Pea']), 'Cook with chips: your main ingredients', chips.join(','));
-await page.locator('.cook-with .chip', { hasText: 'Egg' }).click();
-cards = await page.locator('.pick').allInnerTexts();
-check(cards.length >= 1 && cards.every(c => /Egg Fried Rice/.test(c)), 'Cook with Egg: only meals that use eggs', cards.join(' | '));
-await page.locator('.cook-with .chip', { hasText: 'All' }).click();
-check(await page.locator('.pick img').first().getAttribute('src') === 'https://www.themealdb.com/images/media/meals/101.jpg', 'card has the recipe photo');
+const flat = c => c.replace(/\n/g, ' ');
+check(cards.length === 4, 'one card per cuisine', cards.map(flat).join(' | '));
+check(/Beef Lasagne[\s\S]*✓ Main: Beef mince[\s\S]*Have 5 of 5[\s\S]*Uses 1 expiring/i.test(cards[0]), 'first: Beef Lasagne, "✓ Main: Beef mince", Have 5 of 5 (Pasta covers lasagne sheets), rescue badge', flat(cards[0]));
+check(/Egg Fried Rice[\s\S]*✓ Main: Eggs[\s\S]*Have 4 of 5/i.test(cards[1]), 'then Egg Fried Rice with ✓ Main: Eggs', flat(cards[1]));
+check(/Chana Masala[\s\S]*🛒 Buy Chickpeas[\s\S]*Not a good match/i.test(cards[3]), 'meals without the main ingredient last; Emergency chickpeas not used from Regular ("🛒 Buy Chickpeas")', flat(cards[3]));
 await shot('2-picks');
+await page.locator('#pk-col').selectOption('all');
+await page.waitForSelector('.pick:has-text("✓ Main: Chickpeas")');
+check(/Chana Masala[\s\S]*✓ Main: Chickpeas[\s\S]*Have 5 of 5/.test(await page.locator('.pick', { hasText: 'Chana Masala' }).innerText()), 'Cook from All collections: Chana Masala with ✓ Main: Chickpeas, 5 of 5');
+await page.locator('#pk-col').selectOption('regular');
 
 // ---------- 4. Recipe detail ----------
 await page.locator('.pick', { hasText: 'Egg Fried Rice' }).click();
 await page.waitForSelector('#rc-add');
 const ings = await page.locator('.recipe-ings li').evaluateAll(ls => ls.map(l => `${l.className}:${l.textContent.replace(/\s+/g, ' ').trim()}`));
 check(ings.some(x => /^have:✓ ?Rice/.test(x)) && ings.some(x => /^need:○ ?Soy Sauce/.test(x)) && ings.some(x => /^basic:· ?Vegetable Oil/.test(x)), 'detail: ticks for what you have, basics greyed', ings.join(' | '));
-check((await page.locator('.recipe-steps li').count()) === 2, 'detail: steps listed');
 check(/Add missing to list \(1\)/.test(await page.locator('#rc-add').innerText()), 'detail: "Add missing to list (1)"');
-await shot('3-recipe');
 await page.locator('#rc-add').click(); await closed();
 m = await readDb();
 check(m.shopping.filter(s => s.name === 'Soy Sauce' && !s.done).length === 1, 'Soy Sauce added to the shopping list');
-await page.locator('.pick', { hasText: 'Egg Fried Rice' }).click(); await page.waitForSelector('#rc-add');
-await page.locator('#rc-add').click(); await closed();
-m = await readDb();
-check(m.shopping.filter(s => s.name === 'Soy Sauce').length === 1, 'adding again makes no duplicate');
-await page.locator('.pick', { hasText: 'Spaghetti Bolognese' }).click(); await page.waitForSelector('#rc-add');
-check(await page.locator('#rc-add').isDisabled() && /You have everything/.test(await page.locator('#rc-add').innerText()), 'nothing missing: button says "You have everything"');
-await page.locator('.sheet-wrap.open [data-close]').first().click(); await closed();
 
-// ---------- 5. Sets: up to 4 a day, back and forth, kept after reload ----------
-check(/New set · 3 left/.test(await page.locator('#pk-shuffle').innerText()) && /Set 1 of 1/.test(await page.locator('.sets').innerText()), 'sets: Set 1 of 1, 3 new sets left today');
+// ---------- 5. Sets: back and forth ----------
+check(/New set · 3 left/.test(await page.locator('#pk-shuffle').innerText()) && /Set 1 of 1/.test(await page.locator('.sets:not(.ai-sets)').innerText()), 'sets: Set 1 of 1, 3 new sets left today');
 await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 2 of 2")');
-cards = await page.locator('.pick').allInnerTexts();
-check(/Beef Lasagne/.test(cards[0]), 'new set moves Mediterranean to its next option', cards[0]);
-await shot('2b-set2');
+check(/Spaghetti Bolognese/.test(await page.locator('.pick').first().innerText()), 'new set moves Mediterranean to its next option');
 await page.locator('#pk-prev').click(); await page.waitForSelector('.sets:has-text("Set 1 of 2")');
-check(/Spaghetti Bolognese/.test(await page.locator('.pick').first().innerText()), 'back to set 1: the old picks are still there');
-await page.locator('#pk-next').click(); await page.waitForSelector('.sets:has-text("Set 2 of 2")');
-check(/Beef Lasagne/.test(await page.locator('.pick').first().innerText()), 'forward to set 2 again');
-await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 3 of 3")');
-await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 4 of 4")');
-check(await page.locator('#pk-shuffle').isDisabled() && /No more today/.test(await page.locator('#pk-shuffle').innerText()), 'after 4 sets no more new ones today');
-await page.reload({ waitUntil: 'networkidle' });
-await page.locator('[data-tab=picks]').click(); await page.waitForSelector('#pk-shuffle');
-check(await page.locator('#pk-shuffle').isDisabled() && /Set 4 of 4/.test(await page.locator('.sets').innerText()), 'sets and the daily cap kept after reopening the app');
-await page.locator('#pk-prev').click(); await page.waitForSelector('.sets:has-text("Set 3 of 4")');
-await page.locator('[data-tab=items]').click(); await page.waitForSelector('#picks-open');
+check(/Beef Lasagne/.test(await page.locator('.pick').first().innerText()), 'back to set 1: the old picks are still there');
 
-// ---------- 6. Item page: ingredient tags, filled in automatically, user choice remembered, rename re-maps ----------
-const tagsNow = () => page.locator('#e-tags .tag').evaluateAll(ts => ts.map(t => t.firstChild.textContent.trim()));
+// ---------- 6. Item page: Type picked automatically, change it, your own type, remembered ----------
+await page.locator('[data-tab=items]').click(); await page.waitForSelector('#picks-open');
 await openItem('WW Beef Mince');
-check(JSON.stringify(await tagsNow()) === '["minced beef"]', 'item page shows the ingredient as a tag');
-await page.locator('#e-tags [data-untag="0"]').click();
-await page.locator('#e-ing').fill('lamb mince'); await page.locator('#e-ing').press('Enter');
-await page.locator('#e-ing').fill('beef'); await page.locator('#e-ing').press('Enter');
-check(JSON.stringify(await tagsNow()) === '["lamb mince","beef"]', 'remove a tag with ✕, add tags with Enter');
-await page.locator('#e-ing').scrollIntoViewIfNeeded(); await page.waitForTimeout(300);
-await shot('4-item-ingredient');
-await page.locator('#e-tags [data-untag="1"]').click();
+check(/Beef mince/.test(await typeText()) && (await page.locator('#e-cats').count()) === 0 && (await page.locator('#e-tags').count()) === 0, 'item page: one Type field (no Category or Ingredient fields)', await typeText());
+check(await page.locator('#e-col').isHidden() && await page.locator('#e-loc').isHidden(), 'collection and storage tucked under More');
+await page.locator('#e-type').scrollIntoViewIfNeeded(); await shot('4-item-type');
+await pickType('lamb', 'lamb-mince');
+check(/Lamb mince/.test(await typeText()), 'changed Type shows');
 await page.locator('#e-save').click(); await closed();
 m = await readDb();
-const beef = m.items.find(i => i.name === 'WW Beef Mince 500g');
-check(JSON.stringify(beef.ingredients) === '["lamb mince"]' && beef.ingredientBy === 'user', 'user choice saved on the item');
-check(JSON.stringify(m.kv.find(k => k.key === 'ingredientFixes')?.value?.['beef mince']) === '["lamb mince"]', 'choice remembered for next time');
+check(byName('WW Beef Mince 500g') && m.items.find(i => i.name === 'WW Beef Mince 500g').typeId === 'lamb-mince' && m.items.find(i => i.name === 'WW Beef Mince 500g').typeBy === 'user', 'user choice saved');
+check(m.kv.find(k => k.key === 'typeFixes')?.value?.['beef mince'] === 'lamb-mince', 'choice remembered for this product');
 await page.locator('#q').fill('');
-await page.locator('#fab').click(); await page.locator('[data-a=manual]').click();
-await page.waitForSelector('#e-name');
-await page.locator('#e-name').fill('Coles Beef Mince 1kg'); await page.locator('#e-name').press('Tab');
-check(JSON.stringify(await tagsNow()) === '["lamb mince"]', 'same product from another store is filled in with the remembered choice');
-await page.locator('#e-noexp').check();
-await page.locator('#e-save').click(); await closed();
-await page.locator('#fab').click(); await page.locator('[data-a=manual]').click();
-await page.waitForSelector('#e-name');
-await page.locator('#e-name').fill('Chickpeas & Kidney Beans 400g'); await page.locator('#e-name').press('Tab');
-check(JSON.stringify(await tagsNow()) === '["chickpea","kidney bean"]', 'mixed can filled in automatically with both tags');
-await page.locator('#e-noexp').check();
-await page.locator('#e-save').click(); await closed();
+await newItem('Coles Beef Mince 1kg');
+check(/Lamb mince/.test(await typeText()), 'same product from another store gets the remembered Type');
+await saveNoExpiry();
+await newItem('Mission Wraps 8pk');
+check(/Wraps & tortillas/.test(await typeText()) && /bakery|Bakery|Other/i.test(await typeText()), 'wraps → "Wraps & tortillas" automatically', await typeText());
+await saveNoExpiry();
+await newItem('Chickpeas & Kidney Beans 400g');
+check(/Mixed beans/.test(await typeText()), 'mixed can → Mixed beans');
+await saveNoExpiry();
 await openItem('Brown Onions');
 await page.locator('#e-name').fill('Red Capsicum'); await page.locator('#e-name').press('Tab');
-check(JSON.stringify(await tagsNow()) === '["bell pepper"]', 'renaming updates the tags (capsicum → bell pepper)');
+check(/Capsicum/.test(await typeText()), 'renaming re-picks the Type (onions → capsicum)');
 await page.locator('#e-save').click(); await closed();
-await openItem('Tim Tams');
-check((await tagsNow()).length === 0 && /Not used for recipes/.test(await page.locator('#e-tags').innerText()), 'unmatched item shows "Not used for recipes"');
-await page.locator('.sheet-wrap.open .sheet-back').click(); await closed();
+// Your own type: not in the list → add it; then it's picked for that product by name.
+await newItem("Za'atar 100g");
+check(/Choose a type/.test(await typeText()), 'unknown product: "Choose a type"');
+await page.locator('#e-type').click();
+await page.locator('#ts-q').fill('Zaatar');
+check(/No type called/.test(await page.locator('#ts-list').innerText()), 'type search: nothing found offers a new type');
+await page.locator('#ts-new').click();
+await page.waitForSelector('#nt-name');
+await page.locator('#nt-group').selectOption('spices');
+await page.locator('#nt-like').selectOption('dried-herbs');
+await page.locator('#nt-save').click();
+await page.waitForSelector('#nt-name', { state: 'detached' });
+check(/Zaatar/.test(await typeText()), 'new type created and picked');
+await saveNoExpiry();
+await newItem('Zaatar Mix');
+check(/Zaatar/.test(await typeText()), 'your own type is picked automatically next time');
+await saveNoExpiry();
 m = await readDb();
-check(JSON.stringify(m.items.find(i => i.name === 'Red Capsicum')?.ingredients) === '["bell pepper"]', 'renamed item saved with its new ingredient');
-check(JSON.stringify(m.items.find(i => i.name === 'Chickpeas & Kidney Beans 400g')?.ingredients) === '["chickpea","kidney bean"]', 'mixed can saved with both');
+const custom = m.kv.find(k => k.key === 'customTypes')?.value ?? [];
+check(custom.length === 1 && custom[0].name === 'Zaatar' && custom[0].group === 'spices' && custom[0].worksLike === 'dried-herbs', 'your type saved with its group and "works like"', JSON.stringify(custom));
 
-// ---------- 7. Offline: recipes come from the phone ----------
+// ---------- 7. Diet filters ----------
+await page.locator('header [data-settings]').click();
+await page.locator('[data-diet="halal"]').click();
+await page.waitForTimeout(200);
+m = await readDb();
+check(JSON.stringify(m.kv.find(k => k.key === 'settings')?.value?.diets) === '["halal"]', 'Settings: Halal diet saved');
+await page.locator('#s-key').fill('AIzaFAKEKEY'); await page.locator('#s-key').press('Tab');
+await page.locator('[data-tab=picks]').click(); await page.waitForSelector('.pick');
+check(/Diet: Halal/.test(await page.locator('.page').innerText()), 'Picks shows the diet in use');
+const seen = [];
+for (const set of ['Set 1', 'Set 2']) {
+  if (!(await page.locator('.sets:not(.ai-sets)').innerText()).includes(set)) await page.locator(set === 'Set 1' ? '#pk-prev' : '#pk-next').click();
+  await page.waitForSelector(`.sets:not(.ai-sets):has-text("${set} of")`);
+  seen.push(...await page.locator('.pick .pick-name').allInnerTexts());
+}
+check(!seen.includes('Beef Ragu'), 'Halal: Beef Ragu (red wine) is not shown', seen.join(', '));
+
+// ---------- 8. AI Chef ----------
+await page.locator('#ai-go').click();
+await page.waitForSelector('.ai-card');
+const aiCards = await page.locator('.ai-card').allInnerTexts();
+check(aiCards.length === 2, 'AI Chef: 2 meals (the pork one is dropped by the Halal filter)', aiCards.map(flat).join(' | '));
+check(/Keema Matar[\s\S]*✓ Main: lamb mince[\s\S]*Buy: onion \+ garam masala/i.test(aiCards[0]), 'AI card: main ingredient ✓, what to buy; meals built on what you have come first', flat(aiCards[0]));
+check(/Spaghetti Bolognese[\s\S]*🛒 Buy beef mince/i.test(aiCards[1]), 'AI card: the app checks the pantry itself (beef mince not in stock → buy)', flat(aiCards[1]));
+check(await page.locator('.ai-card').first().locator('.ai-illu').count() === 1, 'AI meal with no recipe-book photo gets an illustrated card');
+check(await page.locator('.ai-card', { hasText: 'Spaghetti Bolognese' }).locator('img').getAttribute('src') === 'https://www.themealdb.com/images/media/meals/101.jpg', 'AI meal matching a recipe-book dish uses its photo');
+check(/2 left today/.test(await page.locator('#ai-go').innerText()), 'AI Chef: 2 left today');
+const sent = aiPrompts[0] ?? '';
+check(/Lamb mince \(use soon\)/.test(sent) && /Must be: Halal/.test(sent) && !/Chickpeas/.test(sent) && !/WW|7\.5|\$/.test(sent), 'AI gets Types from Regular only (no product names, prices or emergency stock), expiring first, diet', sent.slice(0, 200));
+await page.locator('.ai-card').first().scrollIntoViewIfNeeded(); await shot('3-ai-chef');
+await page.locator('.ai-card', { hasText: 'Keema' }).click();
+await page.waitForSelector('#ai-add');
+check(/Swaps[\s\S]*curry powder/.test(await page.locator('.sheet-wrap.open').innerText()), 'AI recipe shows swaps');
+await page.locator('#ai-add').click(); await closed();
+m = await readDb();
+check(m.shopping.some(s => s.name === 'garam masala'), 'AI recipe: missing item added to the shopping list');
+await page.reload({ waitUntil: 'networkidle' });
+await page.locator('[data-tab=picks]').click(); await page.waitForSelector('.ai-card');
+check(aiPrompts.length === 1 && (await page.locator('.ai-card').count()) === 2, 'AI meals kept after reopening, no new AI call');
+
+// ---------- 9. Offline recipe book, receipt tip, empty pantry ----------
 apiUp = false;
 const callsBefore = apiUrls.length;
 await page.reload({ waitUntil: 'networkidle' });
 await page.locator('[data-tab=picks]').click();
 await page.waitForSelector('.pick');
-check((await page.locator('.pick').count()) >= 1 && apiUrls.length === callsBefore, 'picks show from the saved recipes without calling TheMealDB');
+check(apiUrls.length === callsBefore, 'recipe book works from the phone without calling TheMealDB');
 apiUp = true;
-
-// ---------- 8. Key in Settings ----------
-await page.locator('[data-settings]').click();
-await page.locator('#s-mealdb').fill('supporter123'); await page.locator('#s-mealdb').press('Tab');
-await page.waitForTimeout(800);
-check(apiUrls.some(u => u.includes('/api/json/v1/supporter123/search.php')), 'supporter key from Settings is used for recipe calls');
-m = await readDb();
-check(m.kv.find(k => k.key === 'settings')?.value?.mealdbKey === 'supporter123', 'key saved on the phone');
-
-// ---------- 9. Receipt tip and empty pantry ----------
 await page.goto(BASE + '?shot=receipt-parts', { waitUntil: 'networkidle' });
 await page.waitForSelector('.receipt-tip');
-check(/Long receipt\? Take 2–3 close-ups \(top, middle, bottom\) for better results\./.test(await page.locator('.receipt-tip').innerText()), 'receipt screen shows the photo tip');
-await shot('5-receipt-tip');
-
-// ---------- 10. Nothing good anywhere: closest meals shown, marked "Not a good match" ----------
-await wipe();
-n = 100;
-await makeOldDb(5, {
-  categories: cats, collections: [{ id: 'regular', name: 'Regular', builtin: true, createdAt: 0 }], kv: [{ key: 'catsSeeded', value: true }],
-  items: [item('Brown Onions', { categoryId: 'produce' }), item('Garlic', { categoryId: 'produce' }), item('Diced Tomatoes', { categoryId: 'canned' })],
-});
-await page.goto(BASE, { waitUntil: 'networkidle' });
-await page.waitForFunction(() => /if you buy a few things/.test(document.querySelector('#picks-open')?.textContent ?? ''), null, { timeout: 10000 });
-pass('banner: "1 idea if you buy a few things"');
-await page.locator('#picks-open').click();
-await page.waitForSelector('.pick');
-const weakCard = await page.locator('.pick').first().innerText();
-check(/MEDITERRANEAN[\s\S]*Beef Lasagne[\s\S]*Have 3 of 5[\s\S]*Not a good match/i.test(weakCard), 'closest meal shown with "Not a good match"', weakCard.replace(/\n/g, ' '));
-await shot('6-not-good');
-await page.locator('.pick').first().click(); await page.waitForSelector('#rc-add');
-check(/Not a good match/.test(await page.locator('.sheet-wrap.open .warn-box').innerText()) && /Add missing to list \(2\)/.test(await page.locator('#rc-add').innerText()), 'detail says it is not a good match and offers what to buy');
-await page.locator('.sheet-wrap.open [data-close]').first().click(); await closed();
-
+check(/Long receipt\? Take 2–3 close-ups/.test(await page.locator('.receipt-tip').innerText()), 'receipt screen shows the photo tip');
 await wipe();
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.page');

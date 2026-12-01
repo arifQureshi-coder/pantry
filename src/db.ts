@@ -1,11 +1,12 @@
 import type { Item, Category, Collection, ShopItem, Settings, WasteEvent, Purchase } from './types';
 import { PRESET_CATEGORIES } from './categories';
-import { mapIngredients, type Fixes } from './ingredients';
+import type { Fixes } from './ingredients';
+import { typeFromOld, type FoodType } from './foodtypes';
 
 /** Tiny promise wrapper around IndexedDB. Everything lives on this device only. */
 const DB_NAME = 'pantry';
 const STORES = ['items', 'categories', 'shopping', 'events', 'kv', 'expiryJobs', 'purchases', 'collections'] as const;
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 export const REGULAR_ID = 'regular';
 export const REGULAR: Collection = { id: REGULAR_ID, name: 'Regular', builtin: true, createdAt: 0 };
 type StoreName = typeof STORES[number];
@@ -28,7 +29,7 @@ function open(): Promise<IDBDatabase> {
               const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
               if (!cur) return;
               // Items also get their recipe ingredients here, in the same write (two cursors on one row would overwrite each other).
-              if (name === 'items') cur.update(withIngredient({ ...cur.value, collectionId: cur.value.collectionId || REGULAR_ID }));
+              if (name === 'items') cur.update(withType({ ...cur.value, collectionId: cur.value.collectionId || REGULAR_ID }));
               else if (!cur.value.collectionId) cur.update({ ...cur.value, collectionId: REGULAR_ID });
               cur.continue();
             };
@@ -60,14 +61,17 @@ function open(): Promise<IDBDatabase> {
         };
       }
       // v6: every pantry item gets its plain recipe ingredient ("WW Beef Mince 500g" → "minced beef"), once. Nothing else changes.
-      // v7: an item can have several ingredients (a mixed can), so the single v6 ingredient becomes a list. Items with none yet get mapped.
-      // (Databases older than v4 already got this in the v4 step above.)
-      if (e.oldVersion >= 4 && e.oldVersion < 7) {
-        tx.objectStore('items').openCursor().onsuccess = ev => {
-          const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
-          if (!cur) return;
-          if (!Array.isArray((cur.value as Item).ingredients)) cur.update(withIngredient(cur.value));
-          cur.continue();
+      // v8: each item gets one food Type (from its old v6/v7 recipe ingredients and the user's fixes, else from its name).
+      // Its category, collection and everything else stay as they are. (Databases older than v4 got this in the v4 step above.)
+      if (e.oldVersion >= 4 && e.oldVersion < 8) {
+        tx.objectStore('kv').get('ingredientFixes').onsuccess = fe => {
+          const fixes = ((fe.target as IDBRequest).result?.value ?? {}) as Fixes;
+          tx.objectStore('items').openCursor().onsuccess = ev => {
+            const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+            if (!cur) return;
+            if ((cur.value as Item).typeId === undefined) cur.update(withType(cur.value, fixes));
+            cur.continue();
+          };
         };
       }
     };
@@ -76,12 +80,13 @@ function open(): Promise<IDBDatabase> {
   });
   return dbp;
 }
-/** v6 single ingredient → v7 list; items never mapped get mapped now. Nothing else on the item changes. */
-export function withIngredient(it: Item): Item {
-  if (Array.isArray(it.ingredients)) return it;
-  const { ingredient, ...rest } = it;
-  if (ingredient !== undefined) return { ...rest, ingredients: ingredient ? [ingredient] : [], ingredientBy: it.ingredientBy ?? 'auto' };
-  return { ...rest, ingredients: mapIngredients(it.name ?? '', {}, undefined, it.categoryId), ingredientBy: 'auto' };
+/** Older items → a food Type. The old recipe-ingredient fields go; nothing else on the item changes. */
+export function withType(it: Item, oldFixes: Fixes = {}): Item {
+  if (it.typeId !== undefined) return it;
+  const { ingredient, ingredients, ingredientBy, ...rest } = it;
+  const old = Array.isArray(ingredients) ? ingredients : ingredient ? [ingredient] : undefined;
+  const t = typeFromOld(it.name ?? '', old, oldFixes);
+  return { ...rest, typeId: t?.id ?? '', typeBy: ingredientBy === 'user' ? 'user' : 'auto' };
 }
 const req = <T>(r: IDBRequest<T>) => new Promise<T>((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 async function store(name: StoreName, mode: IDBTransactionMode = 'readonly') {
@@ -188,3 +193,24 @@ export async function getPicksDay(today: string): Promise<PicksDay> {
   return row?.value?.date === today ? row.value : { date: today, shuffles: 0, offset: 0 };
 }
 export async function savePicksDay(p: PicksDay) { await put('kv', { key: 'picksDay', value: p }); }
+
+/** Product name → Type id the user picked (remembered like learned receipt categories). */
+export async function getTypeFixes(): Promise<Record<string, string>> {
+  const row = await get<{ key: string; value: Record<string, string> }>('kv', 'typeFixes');
+  return row?.value && typeof row.value === 'object' ? { ...row.value } : {};
+}
+export async function saveTypeFixes(map: Record<string, string>) { await put('kv', { key: 'typeFixes', value: map }); }
+/** Types the user added themselves. */
+export async function getCustomTypes(): Promise<FoodType[]> {
+  const row = await get<{ key: string; value: FoodType[] }>('kv', 'customTypes');
+  return Array.isArray(row?.value) ? row!.value.map(t => ({ ...t, custom: true })) : [];
+}
+export async function saveCustomTypes(list: FoodType[]) { await put('kv', { key: 'customTypes', value: list.map(({ kw, ...t }) => (void kw, t)) }); }
+
+/** AI Chef: today's AI meal sets, kept so reopening costs nothing and works offline. */
+export interface AiDay { date: string; uses: number; sets: import('./aichef').AiMeal[][]; view: number; }
+export async function getAiDay(today: string): Promise<AiDay> {
+  const row = await get<{ key: string; value: AiDay }>('kv', 'aiChef');
+  return row?.value?.date === today ? row.value : { date: today, uses: 0, sets: row?.value?.sets?.length ? [row.value.sets[row.value.sets.length - 1]] : [], view: 0 };
+}
+export async function saveAiDay(d: AiDay) { await put('kv', { key: 'aiChef', value: d }); }

@@ -39,10 +39,10 @@ function imageList(images?: string | string[]) {
   return images == null ? [] : Array.isArray(images) ? images : [images];
 }
 
-async function callGemini(s: Settings, prompt: string, images?: string | string[]) {
+async function callGemini(s: Settings, prompt: string, images?: string | string[], temperature = 0) {
   const parts: any[] = [{ text: prompt }];
   for (const url of imageList(images)) parts.push({ inline_data: { mime_type: 'image/jpeg', data: url.split(',')[1] } });
-  const body = JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 0, responseMimeType: 'application/json' } });
+  const body = JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature, responseMimeType: 'application/json' } });
   const models = [s.geminiModel, ...GEMINI_FALLBACK_MODELS.filter(m => m !== s.geminiModel)];
   let lastErr = '', lastStatus = 0;
   for (const model of models) {
@@ -63,22 +63,22 @@ async function callGemini(s: Settings, prompt: string, images?: string | string[
   throw httpError('Gemini: ' + lastErr, lastStatus);
 }
 
-async function callOpenAI(s: Settings, prompt: string, images?: string | string[]) {
+async function callOpenAI(s: Settings, prompt: string, images?: string | string[], temperature = 0) {
   const content: any[] = [{ type: 'text', text: prompt }];
   for (const url of imageList(images)) content.push({ type: 'image_url', image_url: { url, detail: 'high' } });
   const r = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${s.openaiKey}` },
-    body: JSON.stringify({ model: s.openaiModel || 'gpt-4o-mini', temperature: 0, response_format: { type: 'json_object' }, messages: [{ role: 'user', content }] }),
+    body: JSON.stringify({ model: s.openaiModel || 'gpt-4o-mini', temperature, response_format: { type: 'json_object' }, messages: [{ role: 'user', content }] }),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw httpError('OpenAI: ' + (j?.error?.message || `HTTP ${r.status}`), r.status);
   return parseJSON(j.choices?.[0]?.message?.content ?? '');
 }
 
-export async function askAI(s: Settings, prompt: string, images?: string | string[]): Promise<any> {
+export async function askAI(s: Settings, prompt: string, images?: string | string[], temperature = 0): Promise<any> {
   if (!hasKey(s)) throw new Error('Add your AI key in Settings first');
-  return s.provider === 'gemini' ? callGemini(s, prompt, images) : callOpenAI(s, prompt, images);
+  return s.provider === 'gemini' ? callGemini(s, prompt, images, temperature) : callOpenAI(s, prompt, images, temperature);
 }
 
 const catList = (cats: Category[]) => cats.map(c => `${c.id} (${c.name})`).join(', ');

@@ -338,3 +338,36 @@ button.card:active { background: var(--surface-2); }
 .tag { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 4px 4px 4px 10px; font-size: 14px; font-weight: 600; }
 .tag button { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; color: inherit; }
 .tag button:active { background: rgba(0,0,0,.08); }
+
+/* ---------- Types, AI Chef ---------- */
+.type-pick { display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; font-size: 16px; }
+.type-pick .tp-name { font-weight: 600; }
+.ts-h { margin: 14px 0 6px; font-size: 14px; color: var(--muted); }
+.chips.wrap { flex-wrap: wrap; overflow: visible; }
+.type-chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.main-ok { font-size: 12px; color: var(--green); background: var(--green-bg); border-radius: 10px; padding: 3px 8px; align-self: flex-start; font-weight: 600; }
+.picks-top { margin-bottom: 4px; }
+.cook-from { display: flex; align-items: center; gap: 8px; }
+.book-h { margin: 18px 0 6px; font-size: 17px; }
+.magic { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; color: #fff; border-radius: 20px; padding: 18px 18px; margin: 8px 0 10px;
+  background: linear-gradient(120deg, #7c3aed, #db2777, #f59e0b); background-size: 200% 200%; animation: magic-bg 6s ease infinite; box-shadow: 0 10px 28px rgba(124,58,237,.35); }
+.magic::after { content: ''; position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.35) 50%, transparent 70%); transform: translateX(-100%); animation: shimmer 2.8s ease-in-out infinite; }
+.magic .magic-icon { font-size: 34px; line-height: 1; }
+.magic .magic-text { display: flex; flex-direction: column; gap: 3px; }
+.magic .magic-text b { font-size: 19px; }
+.magic .magic-text small { opacity: .92; font-size: 13px; }
+.magic:active { transform: scale(.98); }
+.magic[disabled] { opacity: .75; }
+.magic.busy .magic-icon { animation: wand 0.9s ease-in-out infinite; }
+@keyframes magic-bg { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
+@keyframes shimmer { 0% { transform: translateX(-100%); } 60%, 100% { transform: translateX(100%); } }
+@keyframes wand { 0%, 100% { transform: rotate(-15deg); } 50% { transform: rotate(20deg) scale(1.15); } }
+@media (prefers-reduced-motion: reduce) { .magic, .magic::after, .magic.busy .magic-icon { animation: none; } }
+.ai-list { display: flex; flex-direction: column; gap: 12px; margin-bottom: 8px; }
+.ai-card { display: flex; gap: 12px; text-align: left; background: var(--surface); border-radius: var(--radius); border: 1px solid #e9d5ff; box-shadow: var(--shadow); padding: 10px; }
+.ai-img { width: 96px; height: 96px; flex: none; border-radius: 12px; object-fit: cover; }
+.ai-illu { display: grid; place-items: center; }
+.ai-illu span { font-size: 44px; filter: drop-shadow(0 2px 4px rgba(0,0,0,.2)); }
+.recipe-img.ai-illu span { font-size: 80px; }
+.ai-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.swaps li { justify-content: flex-start; }

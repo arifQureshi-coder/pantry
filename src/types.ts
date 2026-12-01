@@ -21,10 +21,14 @@ export interface Item {
   price?: number;        // unit price in AUD
   boughtOn?: string;     // yyyy-mm-dd, optional purchase date
   collectionId?: string; // grocery run / "spree"; missing = Regular
-  ingredients?: string[]; // plain recipe ingredients ("minced beef"); several for a mixed can; [] = not used for recipes; missing = not mapped yet
-  ingredientBy?: 'auto' | 'ai' | 'user'; // who set them: the built-in list, AI, or the user
-  /** @deprecated v6 single ingredient; moved into `ingredients` by the v7 upgrade. */
+  typeId?: string;        // food Type ("tomatoes"): groups the item and tells recipes what it is; '' / missing = no type yet
+  typeBy?: 'auto' | 'ai' | 'user'; // who picked it: automatically from the name, AI, or the user
+  /** @deprecated v6/v7 recipe ingredients; turned into `typeId` by the v8 upgrade. */
+  ingredients?: string[];
+  /** @deprecated v6 single ingredient. */
   ingredient?: string;
+  /** @deprecated v6/v7. */
+  ingredientBy?: 'auto' | 'ai' | 'user';
   addedAt: number;
   status: Status;
   finishedAt?: number;
@@ -48,6 +52,9 @@ export interface Settings {
   homeView?: 'grid' | 'list';
   useAiScan?: boolean;  // default true; when false, expiry photos never call Gemini
   mealdbKey?: string;   // TheMealDB supporter key; empty = free test key '1'
+  diets?: string[];     // recipe filters: halal, kosher, vegetarian, vegan, nut-free, gluten-free, dairy-free
+  people?: number;      // AI Chef: how many to cook for
+  spice?: 'mild' | 'medium' | 'hot'; // AI Chef
 }
 
 /** boughtAt: when the groceries were bought (item's bought-on date, else when it was added). Stats periods use it. */
