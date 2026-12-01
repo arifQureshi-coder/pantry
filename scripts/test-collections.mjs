@@ -77,7 +77,7 @@ await makeOldDb(3, {
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 let m = await readDb();
-check(m.version === 6, 'v3 database upgraded to v6', `got ${m.version}`);
+check(m.version === 7, 'v3 database upgraded to v7', `got ${m.version}`);
 check(m.items.length === 2 && m.items.every(i => i.collectionId === 'regular' && !i.boughtOn), 'old items kept, moved to Regular, no bought-on date');
 check(m.purchases.every(p => p.collectionId === 'regular') && m.events.every(e => e.collectionId === 'regular'), 'old spend and waste history moved to Regular');
 check(m.collections.some(c => c.id === 'regular' && c.name === 'Regular'), 'Regular collection exists');
@@ -100,7 +100,7 @@ await makeOldDb(4, {
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 m = await readDb();
-check(m.version === 6 && m.items.length === 1 && m.collections.length === 2, 'v4 database upgraded to v6 with items and collections kept');
+check(m.version === 7 && m.items.length === 1 && m.collections.length === 2, 'v4 database upgraded to v7 with items and collections kept');
 check(m.purchases[0].boughtAt === midday(prevISO) && m.events[0].boughtAt === midday(prevISO), 'v4 records dated by the item\'s bought-on date');
 check(await page.locator('[data-view=grid].on').count() === 1, 'old saved "grouped" view setting now opens on Grid');
 
@@ -226,7 +226,7 @@ await page.waitForSelector('#st-spent');
 check(await spent() === '$76.10', 'Stats total drops after clearing ($84.20 − 3.60 − 4.50)', await spent());
 
 // ---------- 5. Settings: rename and delete built-in categories and collections ----------
-await page.locator('[data-tab=settings]').click();
+await page.locator('[data-settings]').click();
 await page.locator('[data-editcat="dairy"]').click();
 await page.waitForSelector('#c-name');
 await page.locator('#c-name').fill('Milk & Cheese');
@@ -252,7 +252,7 @@ check(groups.includes('Uncategorised'), 'spinach from deleted Produce shows unde
 names = await page.locator('.item .name').allInnerTexts();
 check(names.includes('Baby Spinach') && names.includes('Frozen Prawns 1kg'), 'no items lost after deleting categories and a collection');
 check(!(await page.locator('#col-filter option').allInnerTexts()).some(t => /Guests/.test(t)), 'deleted collection gone from the dropdown');
-await page.locator('[data-tab=settings]').click();
+await page.locator('[data-settings]').click();
 await page.locator('[data-editcol="regular"]').click();
 await page.locator('#col-name').fill('Home');
 await page.locator('#col-save').click();

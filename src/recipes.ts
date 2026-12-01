@@ -19,10 +19,7 @@ export const REGIONS: { id: Region; name: string; areas: string[] }[] = [
 export const regionOf = (area: string): Region | null => REGIONS.find(r => r.areas.some(a => a.toLowerCase() === area.trim().toLowerCase()))?.id ?? null;
 export const regionName = (id: Region) => REGIONS.find(r => r.id === id)!.name;
 
-export const MIN_MATCH = 0.6;
 export const MAX_SHUFFLES = 3;
-/** A "shop for" card: the closest main meal when nothing good is ready, if it needs only this many more things. */
-export const SHOP_MAX = 3;
 export const TEST_KEY = '1';
 const API = 'https://www.themealdb.com/api/json/v1/';
 
@@ -58,19 +55,25 @@ export async function fetchAllMeals(key: string, fetcher: typeof fetch = fetch):
   return [...out.values()];
 }
 
-export interface PantryIng { ingredient: string; expiring: boolean; name: string; }
-export interface Scored { meal: Meal; region: Region; have: number; total: number; ratio: number; rescue: string[]; missing: string[]; heroOk: boolean; shop?: boolean; }
+/** One pantry item for recipes: its ingredients (several for a mixed can), whether it's expiring soon, its name. */
+export interface PantryIng { ingredients: string[]; expiring: boolean; name: string; }
+/**
+ * tier 1: you have the main ingredient and 70%+ of the ingredients. tier 2: 70%+ but the main ingredient must be bought.
+ * tier 3: shown only when a cuisine has nothing better — "not a good match".
+ */
+export interface Scored { meal: Meal; region: Region; have: number; total: number; ratio: number; rescue: string[]; missing: string[]; heroOk: boolean; hero?: string; tier: 1 | 2 | 3; hits: Record<string, { name: string; expiring: boolean }>; }
 
 /**
- * The "hero" of a meal: its main protein (meat, fish, eggs, lentils, paneer…) or, for meals without one, its base (pasta, rice…).
- * A ready meal needs its hero in the pantry: onion and garlic alone don't make chicken curry.
+ * The "hero" of a meal: its main protein (meat, fish, eggs, lentils, chickpeas, beans, paneer…) or, for meals without one,
+ * its base (pasta, rice…). Onion and garlic alone don't make chicken curry.
  */
 const NOT_HERO = new Set(['stock', 'sauce', 'paste', 'powder', 'cube', 'oil', 'gravy', 'flour', 'vinegar', 'extract', 'seasoning', 'green', 'jelly']);
-const PROTEIN = new Set(['chicken', 'beef', 'lamb', 'goat', 'mutton', 'pork', 'veal', 'turkey', 'duck', 'mince', 'fish', 'salmon', 'tuna', 'cod', 'haddock', 'hake', 'prawn', 'mussel', 'squid', 'crab', 'scallop', 'sardine', 'mackerel', 'anchovy', 'barramundi', 'snapper', 'basa', 'trout', 'monkfish', 'clam', 'lobster', 'egg', 'lentil', 'chickpea', 'bean', 'paneer', 'tofu', 'halloumi', 'sausage', 'bacon', 'ham', 'chorizo', 'meatball']);
+const PROTEIN = new Set(['chicken', 'beef', 'lamb', 'goat', 'mutton', 'pork', 'veal', 'turkey', 'duck', 'mince', 'fish', 'salmon', 'tuna', 'cod', 'haddock', 'hake', 'prawn', 'mussel', 'squid', 'crab', 'scallop', 'sardine', 'mackerel', 'anchovy', 'barramundi', 'snapper', 'basa', 'trout', 'monkfish', 'clam', 'lobster', 'egg', 'lentil', 'chickpea', 'bean', 'dal', 'paneer', 'tofu', 'halloumi', 'sausage', 'bacon', 'ham', 'chorizo', 'meatball']);
 const BASE = new Set(['pasta', 'spaghetti', 'penne', 'fusilli', 'macaroni', 'lasagne', 'linguine', 'tagliatelle', 'rigatoni', 'farfalle', 'noodle', 'vermicelli', 'rice', 'couscous', 'quinoa', 'potato', 'gnocchi']);
 export function heroKind(c: string): 'protein' | 'base' | null {
   const w = c.split(' ');
   if (w.some(x => NOT_HERO.has(x))) return null;
+  if (w.includes('split') && w.includes('pea')) return 'protein';
   if (w.some(x => BASE.has(x))) return 'base';
   if (w.some(x => PROTEIN.has(x))) return 'protein';
   return null;
@@ -92,64 +95,64 @@ export function neededIngredients(meal: Meal) {
   needCache.set(meal, out);
   return out;
 }
-type PreparedPantry = (PantryIng & { c: string })[];
-const prep = (pantry: PantryIng[]): PreparedPantry => pantry.filter(p => p.ingredient).map(p => ({ ...p, c: canonical(p.ingredient) }));
-/** The pantry item that covers a recipe ingredient, if any (an expiring one first, so it gets used up). */
-export function haveIngredient(name: string, pantry: PantryIng[]) { return findIn(canonical(name), prep(pantry)); }
-function findIn(c: string, pantry: PreparedPantry) {
-  const hits = pantry.filter(p => relatedCanon(p.c, c));
-  return hits.find(h => h.expiring) ?? hits[0];
-}
+type Prepared = { tags: string[]; expiring: boolean; name: string }[];
+export const prep = (pantry: PantryIng[] | Prepared): Prepared => (pantry as any[]).map(p => 'tags' in p ? p : ({ tags: (p as PantryIng).ingredients.map(canonical).filter(Boolean), expiring: p.expiring, name: p.name })).filter(p => p.tags.length);
 
-export function scoreMeal(meal: Meal, pantry: PantryIng[] | PreparedPantry): Scored | null {
+export const GOOD_MATCH = 0.7;
+
+export function scoreMeal(meal: Meal, pantry: PantryIng[] | Prepared): Scored | null {
   const region = regionOf(meal.area);
   if (!region) return null;
   const need = neededIngredients(meal);
   if (!need.length) return null;
-  const pp = (pantry.length && 'c' in pantry[0]) ? pantry as PreparedPantry : prep(pantry);
-  let have = 0; const missing: string[] = []; const rescue = new Set<string>(); const got = new Set<string>();
+  // A mixed can (chickpeas + beans) can't be split: it only counts for a recipe that uses all of what's in it.
+  const usable = prep(pantry).filter(p => p.tags.length === 1 || p.tags.every(t => need.some(i => relatedCanon(t, i.c))));
+  let have = 0; const missing: string[] = []; const rescue = new Set<string>(); const hits: Scored['hits'] = {};
   for (const i of need) {
-    const hit = findIn(i.c, pp);
-    if (hit) { have++; got.add(i.c); if (hit.expiring) rescue.add(hit.name); } else missing.push(i.name);
+    const all = usable.filter(p => p.tags.some(t => relatedCanon(t, i.c)));
+    const hit = all.find(h => h.expiring) ?? all[0];
+    if (hit) { have++; hits[i.c] = { name: hit.name, expiring: hit.expiring }; if (hit.expiring) rescue.add(hit.name); } else missing.push(i.name);
   }
   // The hero is the first protein the recipe lists, else its first base. No hero at all (e.g. a veg bake): fine.
   const hero = need.find(i => heroKind(i.c) === 'protein') ?? need.find(i => heroKind(i.c) === 'base');
-  const heroOk = !hero || got.has(hero.c);
-  return { meal, region, have, total: need.length, ratio: have / need.length, rescue: [...rescue], missing, heroOk };
+  const heroOk = !hero || !!hits[hero.c];
+  const ratio = have / need.length;
+  const tier = ratio >= GOOD_MATCH ? (heroOk ? 1 : 2) : 3;
+  return { meal, region, have, total: need.length, ratio, rescue: [...rescue], missing, heroOk, hero: hero?.name, tier, hits };
 }
 
-/** Good matches only (at least 60% of the ingredients), best first: recipes that use expiring food lead. */
-export function rankRegion(meals: Meal[], pantry: PantryIng[], region: Region): Scored[] {
-  const pp = prep(pantry);
-  if (!pp.length) return [];
-  return meals.filter(m => isMain(m) && regionOf(m.area) === region).map(m => scoreMeal(m, pp))
-    .filter((s): s is Scored => !!s && s.ratio >= MIN_MATCH && s.heroOk)
-    .sort((a, b) => b.rescue.length - a.rescue.length || b.ratio - a.ratio || b.have - a.have || a.meal.name.localeCompare(b.meal.name));
-}
-
-/** Closest main meals that are not ready yet but need only a few more things (SHOP_MAX), fewest to buy first. */
-export function shopRegion(meals: Meal[], pantry: PantryIng[], region: Region): Scored[] {
-  const pp = prep(pantry);
-  if (!pp.length) return [];
-  return meals.filter(m => isMain(m) && regionOf(m.area) === region).map(m => scoreMeal(m, pp))
-    .filter((s): s is Scored => !!s && s.have > 0 && s.missing.length > 0 && s.missing.length <= SHOP_MAX && !(s.ratio >= MIN_MATCH && s.heroOk))
-    .sort((a, b) => a.missing.length - b.missing.length || b.rescue.length - a.rescue.length || b.ratio - a.ratio || a.meal.name.localeCompare(b.meal.name))
-    .map(s => ({ ...s, shop: true }));
-}
+/** Does this recipe use the ingredient (a "Cook with" chip)? */
+const uses = (meal: Meal, chip: string) => neededIngredients(meal).some(i => relatedCanon(i.c, canonical(chip)));
 
 /**
- * Today's cards: one per region. A ready meal if the region has one; otherwise the closest meal you can make
- * by buying a few things. Each shuffle moves every region to its next option.
+ * All options for one cuisine, best first. Tier 1 (main ingredient + 70%) first, then tier 2 (70%, buy the main one).
+ * Only if a cuisine has neither, its closest recipes (tier 3, "not a good match"). Expiring food leads within each tier.
  */
-export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0): Scored[] {
+export function rankRegion(meals: Meal[], pantry: PantryIng[], region: Region, chip?: string): Scored[] {
+  const pp = prep(pantry);
+  if (!pp.length) return [];
+  const all = meals.filter(m => isMain(m) && regionOf(m.area) === region && (!chip || uses(m, chip)))
+    .map(m => scoreMeal(m, pp)).filter((s): s is Scored => !!s && s.have > 0);
+  const order = (a: Scored, b: Scored) => a.tier - b.tier || b.rescue.length - a.rescue.length || Number(b.heroOk) - Number(a.heroOk) || b.ratio - a.ratio || b.have - a.have || a.meal.name.localeCompare(b.meal.name);
+  const good = all.filter(s => s.tier < 3);
+  return (good.length ? good : all).sort(order);
+}
+
+/** One card per cuisine. offset = which set (each shuffle is the next option in every cuisine). */
+export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string): Scored[] {
   const out: Scored[] = [];
   for (const r of REGIONS) {
-    const list = rankRegion(meals, pantry, r.id);
-    const shop = list.length ? [] : shopRegion(meals, pantry, r.id);
-    const pick = list.length ? list : shop;
-    if (pick.length) out.push(pick[offset % pick.length]);
+    const list = rankRegion(meals, pantry, r.id, chip);
+    if (list.length) out.push(list[offset % list.length]);
   }
   return out;
+}
+
+/** "Cook with" chips: the main-type ingredients in the pantry (proteins and legumes, plus peas). */
+export function cookWith(pantry: PantryIng[]): string[] {
+  const seen = new Map<string, number>();
+  for (const p of prep(pantry)) for (const t of p.tags) if (heroKind(t) === 'protein' || t === 'pea') seen.set(t, (seen.get(t) ?? 0) + 1);
+  return [...seen.keys()].sort();
 }
 
 /** Recipe steps as a list: TheMealDB uses line breaks and sometimes "STEP 1" labels. */

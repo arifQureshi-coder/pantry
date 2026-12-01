@@ -1,11 +1,11 @@
 import type { Item, Category, Collection, ShopItem, Settings, WasteEvent, Purchase } from './types';
 import { PRESET_CATEGORIES } from './categories';
-import { mapIngredient } from './ingredients';
+import { mapIngredients, type Fixes } from './ingredients';
 
 /** Tiny promise wrapper around IndexedDB. Everything lives on this device only. */
 const DB_NAME = 'pantry';
 const STORES = ['items', 'categories', 'shopping', 'events', 'kv', 'expiryJobs', 'purchases', 'collections'] as const;
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 export const REGULAR_ID = 'regular';
 export const REGULAR: Collection = { id: REGULAR_ID, name: 'Regular', builtin: true, createdAt: 0 };
 type StoreName = typeof STORES[number];
@@ -27,7 +27,7 @@ function open(): Promise<IDBDatabase> {
             tx.objectStore(name).openCursor().onsuccess = ev => {
               const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
               if (!cur) return;
-              // Items also get their v6 recipe ingredient here, in the same write (two cursors on one row would overwrite each other).
+              // Items also get their recipe ingredients here, in the same write (two cursors on one row would overwrite each other).
               if (name === 'items') cur.update(withIngredient({ ...cur.value, collectionId: cur.value.collectionId || REGULAR_ID }));
               else if (!cur.value.collectionId) cur.update({ ...cur.value, collectionId: REGULAR_ID });
               cur.continue();
@@ -60,12 +60,13 @@ function open(): Promise<IDBDatabase> {
         };
       }
       // v6: every pantry item gets its plain recipe ingredient ("WW Beef Mince 500g" → "minced beef"), once. Nothing else changes.
-      // (Databases older than v4 already got it in the v4 step above.)
-      if (e.oldVersion >= 4 && e.oldVersion < 6) {
+      // v7: an item can have several ingredients (a mixed can), so the single v6 ingredient becomes a list. Items with none yet get mapped.
+      // (Databases older than v4 already got this in the v4 step above.)
+      if (e.oldVersion >= 4 && e.oldVersion < 7) {
         tx.objectStore('items').openCursor().onsuccess = ev => {
           const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
           if (!cur) return;
-          if ((cur.value as Item).ingredient === undefined) cur.update(withIngredient(cur.value));
+          if (!Array.isArray((cur.value as Item).ingredients)) cur.update(withIngredient(cur.value));
           cur.continue();
         };
       }
@@ -75,8 +76,12 @@ function open(): Promise<IDBDatabase> {
   });
   return dbp;
 }
-function withIngredient(it: Item): Item {
-  return it.ingredient === undefined ? { ...it, ingredient: mapIngredient(it.name ?? '', {}, undefined, it.categoryId), ingredientBy: 'auto' } : it;
+/** v6 single ingredient → v7 list; items never mapped get mapped now. Nothing else on the item changes. */
+export function withIngredient(it: Item): Item {
+  if (Array.isArray(it.ingredients)) return it;
+  const { ingredient, ...rest } = it;
+  if (ingredient !== undefined) return { ...rest, ingredients: ingredient ? [ingredient] : [], ingredientBy: it.ingredientBy ?? 'auto' };
+  return { ...rest, ingredients: mapIngredients(it.name ?? '', {}, undefined, it.categoryId), ingredientBy: 'auto' };
 }
 const req = <T>(r: IDBRequest<T>) => new Promise<T>((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 async function store(name: StoreName, mode: IDBTransactionMode = 'readonly') {
@@ -162,12 +167,12 @@ export async function rememberReceiptCat(name: string, categoryId: string) {
   await put('kv', { key: 'receiptCats', value: map });
 }
 
-/** The user's ingredient fixes: cleaned product name → ingredient ('' = not used for recipes). Lives on this device only. */
-export async function getIngredientFixes(): Promise<Record<string, string>> {
-  const row = await get<{ key: string; value: Record<string, string> }>('kv', 'ingredientFixes');
+/** The user's ingredient fixes: cleaned product name → ingredients ([] = not used for recipes). Lives on this device only. */
+export async function getIngredientFixes(): Promise<Fixes> {
+  const row = await get<{ key: string; value: Fixes }>('kv', 'ingredientFixes');
   return row?.value && typeof row.value === 'object' ? { ...row.value } : {};
 }
-export async function saveIngredientFixes(map: Record<string, string>) { await put('kv', { key: 'ingredientFixes', value: map }); }
+export async function saveIngredientFixes(map: Fixes) { await put('kv', { key: 'ingredientFixes', value: map }); }
 
 /** Recipes kept on the phone so Pantry Picks works offline. */
 export interface RecipeCache { fetchedAt: number; meals: import('./recipes').Meal[]; }

@@ -21,8 +21,10 @@ export interface Item {
   price?: number;        // unit price in AUD
   boughtOn?: string;     // yyyy-mm-dd, optional purchase date
   collectionId?: string; // grocery run / "spree"; missing = Regular
-  ingredient?: string;   // plain recipe ingredient ("minced beef"); '' = not used for recipes; missing = not mapped yet
-  ingredientBy?: 'auto' | 'ai' | 'user'; // who set it: the built-in list, AI, or the user
+  ingredients?: string[]; // plain recipe ingredients ("minced beef"); several for a mixed can; [] = not used for recipes; missing = not mapped yet
+  ingredientBy?: 'auto' | 'ai' | 'user'; // who set them: the built-in list, AI, or the user
+  /** @deprecated v6 single ingredient; moved into `ingredients` by the v7 upgrade. */
+  ingredient?: string;
   addedAt: number;
   status: Status;
   finishedAt?: number;

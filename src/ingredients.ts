@@ -34,7 +34,7 @@ export const INGREDIENTS: string[] = [
   'egg noodle', 'rice noodle', 'udon noodle', 'ramen noodle', 'vermicelli', 'couscous', 'quinoa', 'bulgur wheat', 'oat', 'polenta',
   'plain flour', 'self raising flour', 'bread flour', 'cornflour', 'chickpea flour', 'baking powder', 'bicarbonate of soda', 'yeast',
   'sugar', 'brown sugar', 'caster sugar', 'icing sugar', 'honey', 'maple syrup', 'golden syrup',
-  'lentil', 'red lentil', 'chickpea', 'kidney bean', 'black bean', 'cannellini bean', 'baked bean', 'butter bean', 'split pea',
+  'lentil', 'red lentil', 'yellow lentil', 'black lentil', 'mung bean', 'chickpea', 'kidney bean', 'black bean', 'cannellini bean', 'baked bean', 'butter bean', 'split pea',
   'chopped tomato', 'tomato paste', 'tomato puree', 'passata', 'tomato sauce', 'coconut milk', 'coconut cream',
   'chicken stock', 'beef stock', 'vegetable stock', 'soy sauce', 'oyster sauce', 'fish sauce', 'hoisin sauce', 'sweet chilli sauce', 'sriracha',
   'worcestershire sauce', 'barbecue sauce', 'mayonnaise', 'mustard', 'dijon mustard', 'vinegar', 'balsamic vinegar', 'rice vinegar', 'white wine vinegar',
@@ -66,7 +66,13 @@ export const SYNONYMS: [string, string][] = [
   ['baking soda', 'bicarbonate of soda'], ['bicarb soda', 'bicarbonate of soda'], ['powdered sugar', 'icing sugar'], ['superfine sugar', 'caster sugar'], ['white sugar', 'sugar'], ['granulated sugar', 'sugar'],
   ['tinned tomato', 'chopped tomato'], ['canned tomato', 'chopped tomato'], ['diced tomato', 'chopped tomato'], ['crushed tomato', 'chopped tomato'], ['plum tomato', 'chopped tomato'],
   ['tomato passata', 'passata'], ['tomato ketchup', 'tomato sauce'], ['ketchup', 'tomato sauce'], ['bbq sauce', 'barbecue sauce'], ['mayo', 'mayonnaise'],
-  ['garbanzo', 'chickpea'], ['chick pea', 'chickpea'], ['chana', 'chickpea'], ['dal', 'lentil'], ['daal', 'lentil'], ['masoor dal', 'red lentil'], ['rajma', 'kidney bean'],
+  ['garbanzo', 'chickpea'], ['garbanzo bean', 'chickpea'], ['chick pea', 'chickpea'], ['kabuli chana', 'chickpea'], ['chana dal', 'split pea'], ['chana daal', 'split pea'],
+  ['red kidney bean', 'kidney bean'], ['kidney bn', 'kidney bean'], ['kidney bns', 'kidney bean'], ['red kidney bns', 'kidney bean'], ['chkpeas', 'chickpea'], ['chick peas', 'chickpea'], ['red kidney bn', 'kidney bean'], ['kdny bean', 'kidney bean'], ['red bean', 'kidney bean'],
+  ['black turtle bean', 'black bean'], ['white bean', 'cannellini bean'], ['navy bean', 'cannellini bean'], ['haricot bean', 'cannellini bean'], ['lima bean', 'butter bean'], ['borlotti bean', 'cannellini bean'], ['pinto bean', 'kidney bean'],
+  ['chkpea', 'chickpea'], ['chick pea', 'chickpea'], ['lentil', 'lentil'], ['brown lentil', 'lentil'], ['green lentil', 'lentil'], ['puy lentil', 'lentil'], ['lentil red', 'red lentil'], ['red split lentil', 'red lentil'],
+  ['toor dal', 'yellow lentil'], ['toor daal', 'yellow lentil'], ['arhar dal', 'yellow lentil'], ['moong dal', 'yellow lentil'], ['mung dal', 'yellow lentil'], ['yellow split pea', 'split pea'], ['green split pea', 'split pea'],
+  ['urad dal', 'black lentil'], ['urad daal', 'black lentil'], ['mash dal', 'black lentil'], ['masoor daal', 'red lentil'], ['mung bean', 'mung bean'], ['moong', 'mung bean'], ['green gram', 'mung bean'],
+  ['garden pea', 'pea'], ['green pea', 'pea'], ['baby pea', 'pea'], ['frozen pea', 'pea'], ['minted pea', 'pea'], ['chick pea', 'chickpea'], ['chana', 'chickpea'], ['dal', 'lentil'], ['daal', 'lentil'], ['masoor dal', 'red lentil'], ['rajma', 'kidney bean'],
   ['spaghetti', 'spaghetti'], ['lasagne', 'lasagne sheet'], ['lasagna', 'lasagne sheet'], ['rolled oat', 'oat'], ['porridge oat', 'oat'], ['quick oat', 'oat'],
   ['stock', 'chicken stock'], ['chicken broth', 'chicken stock'], ['beef broth', 'beef stock'], ['vegetable broth', 'vegetable stock'], ['veggie stock', 'vegetable stock'],
   ['soy', 'soy sauce'], ['soya sauce', 'soy sauce'], ['light soy sauce', 'soy sauce'], ['dark soy sauce', 'soy sauce'], ['kecap manis', 'soy sauce'],
@@ -85,6 +91,15 @@ export const SYNONYMS: [string, string][] = [
   ['extra virgin olive oil', 'olive oil'], ['evoo', 'olive oil'], ['canola oil', 'vegetable oil'], ['sunflower oil', 'vegetable oil'], ['rice bran oil', 'vegetable oil'],
 ];
 
+/** Mixed products: one can or bag that holds several ingredients. */
+export const COMBOS: [string, string[]][] = [
+  ['four bean mix', ['kidney bean', 'chickpea', 'butter bean', 'cannellini bean']], ['4 bean mix', ['kidney bean', 'chickpea', 'butter bean', 'cannellini bean']],
+  ['three bean mix', ['kidney bean', 'chickpea', 'cannellini bean']], ['3 bean mix', ['kidney bean', 'chickpea', 'cannellini bean']],
+  ['mixed bean', ['kidney bean', 'chickpea', 'butter bean', 'cannellini bean']], ['bean mix', ['kidney bean', 'chickpea', 'butter bean', 'cannellini bean']],
+  ['mixed vegetable', ['pea', 'carrot', 'sweetcorn', 'green bean']], ['peas and corn', ['pea', 'sweetcorn']], ['pea and corn', ['pea', 'sweetcorn']],
+  ['stir fry vegetable', ['broccoli', 'carrot', 'bell pepper', 'snow pea']], ['soup mix', ['split pea', 'red lentil']],
+];
+
 /** Pantry basics most kitchens have: recipes ignore them when counting "Have X of Y" and when listing what's missing. */
 export const BASICS = ['salt', 'sea salt', 'black pepper', 'pepper', 'ground black pepper', 'white pepper', 'oil', 'olive oil', 'vegetable oil', 'water', 'ice', 'cold water', 'hot water', 'boiling water'];
 
@@ -98,7 +113,7 @@ const FORM_WORDS = new Set([
   'biscuit', 'cookie', 'chip', 'crisp', 'bar', 'cake', 'drink', 'yoghurt', 'cracker', 'lolly', 'cereal', 'muesli', 'chocolate', 'ice',
   'cordial', 'soda', 'water', 'tea', 'coffee', 'essence', 'gravy', 'seasoning', 'mix', 'pie', 'pizza', 'soup', 'dip', 'spread',
   'cream', 'pastry', 'bread', 'wrap', 'pickle', 'chutney', 'relish', 'dressing', 'marinade', 'sweet', 'curry', 'masala', 'shampoo',
-  'smoked', 'dried', 'nut', 'bean', 'sprout', 'sugar', 'icing', 'stick', 'pod', 'skin', 'shell', 'bun', 'roll', 'sandwich',
+  'smoked', 'dried', 'nut', 'bean', 'sprout', 'spring', 'sugar', 'icing', 'stick', 'pod', 'skin', 'shell', 'bun', 'roll', 'sandwich',
 ]);
 /** Extra words that never change the ingredient: "fresh", "chopped", "boneless"… */
 const SOFT_WORDS = new Set(['fresh', 'chopped', 'diced', 'sliced', 'minced', 'boneless', 'skinless', 'large', 'small', 'medium', 'whole', 'raw', 'cooked', 'finely', 'roughly', 'baby', 'ripe', 'frozen', 'free', 'range', 'lean', 'extra']);
@@ -188,14 +203,35 @@ function matchList(clean: string): string | null {
   return best;
 }
 
-/**
- * The plain ingredient for a pantry item, or '' when it isn't used for recipes.
- * fixes: the user's own corrections (fixKey → ingredient, '' = not used). generic: Open Food Facts' generic name, if any.
- */
-export function mapIngredient(name: string, fixes: Record<string, string> = {}, generic?: string, categoryId?: string): string {
-  const key = fixKey(name);
-  if (key in fixes) return fixes[key];
-  if (categoryId === 'household') return '';
-  if (generic) { const g = matchList(cleanName(generic)); if (g) return g; }
-  return matchList(cleanName(name)) ?? '';
+/** Fixes saved by older versions hold one ingredient as a string. */
+export type Fixes = Record<string, string[] | string>;
+export const asList = (v: string[] | string | undefined): string[] => Array.isArray(v) ? v.filter(Boolean) : v ? [v] : [];
+const COMBO_MAP = new Map(COMBOS.map(([k, v]) => [norm(k), v.map(norm)]));
+
+/** Ingredients for one cleaned name: a known mix, one list entry, or several parts ("chickpeas & kidney beans"). */
+function mapClean(clean: string): string[] {
+  const n = norm(clean.replace(/\b4\b/g, 'four').replace(/\b3\b/g, 'three'));
+  for (const [k, v] of COMBO_MAP) if (` ${n} `.includes(` ${k} `)) return [...v];
+  // "Chickpeas and kidney beans": each part maps on its own → a mixed can.
+  const parts = clean.split(/\s+(?:and|with)\s+/).map(x => x.trim()).filter(Boolean);
+  if (parts.length >= 2) {
+    const out = [...new Set(parts.map(matchList).filter((x): x is string => !!x))];
+    if (out.length >= 2) return out;
+  }
+  const one = matchList(clean);
+  return one ? [one] : [];
 }
+
+/**
+ * The plain ingredients for a pantry item: usually one, several for a mixed can, [] when it isn't used for recipes.
+ * fixes: the user's own choices (fixKey → ingredients). generic: Open Food Facts' generic name, if any.
+ */
+export function mapIngredients(name: string, fixes: Fixes = {}, generic?: string, categoryId?: string): string[] {
+  const key = fixKey(name);
+  if (key in fixes) return asList(fixes[key]);
+  if (categoryId === 'household') return [];
+  if (generic) { const g = mapClean(cleanName(generic)); if (g.length) return g; }
+  return mapClean(cleanName(name.replace(/&/g, ' and ').replace(/\+/g, ' and ')));
+}
+/** One ingredient (the first), or '' — kept for simple callers. */
+export const mapIngredient = (name: string, fixes: Fixes = {}, generic?: string, categoryId?: string) => mapIngredients(name, fixes, generic, categoryId)[0] ?? '';

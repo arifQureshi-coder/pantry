@@ -56,13 +56,13 @@ await wipe();
 await page.goto(BASE + '?demo', { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
 
-await page.locator('[data-tab=settings]').click();
+await page.locator('[data-settings]').click();
 await page.waitForSelector('#s-ai-scan');
 check(await page.locator('#s-ai-scan').isChecked(), 'Use AI for scanning is on by default');
 await page.locator('#s-ai-scan').uncheck();
 await page.waitForTimeout(200);
 await page.reload({ waitUntil: 'networkidle' });
-await page.locator('[data-tab=settings]').click();
+await page.locator('[data-settings]').click();
 await page.waitForSelector('#s-ai-scan');
 check(!(await page.locator('#s-ai-scan').isChecked()), 'turning the toggle off survives a reload');
 

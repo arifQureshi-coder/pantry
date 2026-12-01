@@ -323,3 +323,18 @@ button.card:active { background: var(--surface-2); }
 .recipe-ings .basic { color: var(--muted); }
 .recipe-steps { padding-left: 22px; } .recipe-steps li { margin: 0 0 10px; line-height: 1.45; }
 .shop-for { font-size: 12px; color: var(--info); background: var(--info-bg); border-radius: 10px; padding: 3px 8px; align-self: flex-start; line-height: 1.3; }
+.hdr-right { display: flex; align-items: center; gap: 6px; }
+.gear { font-size: 20px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; filter: grayscale(1); }
+.gear:active { background: var(--surface-2); }
+.cook-with { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 10px; }
+.cook-with .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.sets { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
+.sets > span { font-size: 14px; color: var(--muted); white-space: nowrap; text-align: center; }
+.sets .btn { flex: 1; }
+.sets .icon-btn[disabled] { opacity: .3; }
+.weak { font-size: 12px; color: var(--amber); background: var(--amber-bg); border-radius: 10px; padding: 3px 8px; align-self: flex-start; }
+.pick.is-weak img { opacity: .75; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; min-height: 28px; align-items: center; }
+.tag { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 4px 4px 4px 10px; font-size: 14px; font-weight: 600; }
+.tag button { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; color: inherit; }
+.tag button:active { background: rgba(0,0,0,.08); }

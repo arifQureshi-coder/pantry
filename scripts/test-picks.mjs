@@ -91,7 +91,23 @@ const openItem = async name => {
   await page.waitForSelector('#e-ing');
 };
 
-// ---------- 1. DB v5 → v6: existing items get their ingredient once, nothing lost ----------
+// ---------- 0. DB v6 → v7: the single ingredient becomes a list; user choices and fixes kept ----------
+await wipe();
+await makeOldDb(6, {
+  categories: cats, collections: [{ id: 'regular', name: 'Regular', builtin: true, createdAt: 0 }], kv: [{ key: 'catsSeeded', value: true }, { key: 'ingredientFixes', value: { 'beef mince': 'lamb mince' } }],
+  items: [item('Mince', { categoryId: 'meat', ingredient: 'lamb mince', ingredientBy: 'user', quantity: 2 }), item('Tim Tams', { ingredient: '', ingredientBy: 'auto' }), item('Never Mapped Chickpeas 400g')],
+});
+await page.goto(BASE, { waitUntil: 'networkidle' });
+await page.waitForSelector('.tile');
+let m = await readDb();
+const v6 = nm => m.items.find(i => i.name === nm);
+check(m.version === 7, 'v6 database upgraded to v7', `got ${m.version}`);
+check(JSON.stringify(v6('Mince')?.ingredients) === '["lamb mince"]' && v6('Mince').ingredientBy === 'user' && v6('Mince').quantity === 2 && !('ingredient' in v6('Mince')), 'v7: user choice kept as a list, other fields untouched');
+check(JSON.stringify(v6('Tim Tams')?.ingredients) === '[]', 'v7: "not used for recipes" kept');
+check(JSON.stringify(v6('Never Mapped Chickpeas 400g')?.ingredients) === '["chickpea"]', 'v7: unmapped items get mapped');
+
+// ---------- 1. DB v5 → v7: existing items get their ingredients once, nothing lost ----------
+n = 0;
 await wipe();
 const oldItems = [
   item('WW Beef Mince 500g', { categoryId: 'meat', expiry: day(1), price: 7.5, boughtOn: day(-2) }),
@@ -109,13 +125,14 @@ await makeOldDb(5, {
 });
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.tile');
-let m = await readDb();
-check(m.version === 6, 'v5 database upgraded to v6', `got ${m.version}`);
+m = await readDb();
+check(m.version === 7, 'v5 database upgraded to v7', `got ${m.version}`);
 check(m.items.length === oldItems.length && m.purchases.length === 1, 'no items or spend lost', `${m.items.length} items`);
 const byName = nm => m.items.find(i => i.name === nm);
-check(byName('WW Beef Mince 500g')?.ingredient === 'minced beef', 'migration: WW Beef Mince 500g → minced beef', byName('WW Beef Mince 500g')?.ingredient);
-check(byName('Tim Tams')?.ingredient === '', 'migration: Tim Tams marked not used for recipes');
-check(byName('Diced Tomatoes 400g')?.ingredient === 'chopped tomato' && byName('Diced Tomatoes 400g')?.quantity === 3, 'migration: other fields untouched');
+const ingOf = nm => JSON.stringify(byName(nm)?.ingredients);
+check(ingOf('WW Beef Mince 500g') === '["minced beef"]', 'migration: WW Beef Mince 500g → minced beef', ingOf('WW Beef Mince 500g'));
+check(ingOf('Tim Tams') === '[]', 'migration: Tim Tams marked not used for recipes');
+check(ingOf('Diced Tomatoes 400g') === '["chopped tomato"]' && byName('Diced Tomatoes 400g')?.quantity === 3, 'migration: other fields untouched');
 const before = oldItems.find(i => i.name === 'WW Beef Mince 500g');
 const after = byName('WW Beef Mince 500g');
 check(Object.keys(before).every(k => JSON.stringify(before[k]) === JSON.stringify(after[k])), 'migration only adds the ingredient fields');
@@ -130,15 +147,24 @@ const order = await page.evaluate(() => [...document.querySelector('.page').chil
 check(order.indexOf('picks-banner') < order.indexOf('row-between'), 'banner sits above the toolbar');
 await shot('1-home-banner');
 
-// ---------- 3. Pantry Picks page ----------
-await page.locator('#picks-open').click();
+// ---------- 3. Tab bar and Pantry Picks page ----------
+const tabs = await page.locator('.tabbar > *').evaluateAll(els => els.map(e => e.dataset.tab || e.id));
+check(JSON.stringify(tabs) === JSON.stringify(['items', 'picks', 'fab', 'shopping', 'stats']), 'tab bar: Items | Picks | ＋ | List | Stats', tabs.join(','));
+check((await page.locator('header [data-settings]').count()) === 1, 'Settings is the ⚙️ in the top corner');
+await page.locator('[data-tab=picks]').click();
 await page.waitForSelector('.pick');
 let cards = await page.locator('.pick').allInnerTexts();
-check(cards.length === 2, 'two regions have good matches, so 2 cards (never weak ones)', cards.map(c => c.replace(/\n/g, ' ')).join(' | '));
+check(cards.length === 4, 'one card per cuisine', cards.map(c => c.replace(/\n/g, ' ')).join(' | '));
 check(/MEDITERRANEAN[\s\S]*Spaghetti Bolognese[\s\S]*Have 5 of 5[\s\S]*Uses 1 expiring/i.test(cards[0]), 'Mediterranean card: Spaghetti Bolognese, Have 5 of 5, rescue badge', cards[0]);
-check(/ASIAN[\s\S]*Egg Fried Rice[\s\S]*Have 4 of 5/i.test(cards[1]), 'Asian card: Egg Fried Rice, Have 4 of 5', cards[1]);
-check(!cards.some(c => /Greek Salad|Tacos|Cottage Pie|Karahi|Hummus/.test(c)), 'below-60% recipes, other regions, sides and starters (hummus) are not shown');
-check((await page.locator('.shop-for').count()) === 0, 'no "shop for" cards when regions have a ready meal or nothing close');
+check(/AUSSIE[\s\S]*Cottage Pie[\s\S]*Not a good match/i.test(cards[1]), 'Aussie: nothing good, so the closest is shown and marked "Not a good match"', cards[1]);
+check(/ASIAN[\s\S]*Egg Fried Rice[\s\S]*Have 4 of 5/i.test(cards[3]) && !/Not a good match/.test(cards[3]), 'Asian card: Egg Fried Rice, Have 4 of 5 (80%)', cards[3]);
+check(!cards.some(c => /Greek Salad|Tacos|Hummus/.test(c)), 'sides, starters (hummus) and other cuisines are not shown');
+const chips = await page.locator('.cook-with .chip').allInnerTexts();
+check(JSON.stringify(chips) === JSON.stringify(['All', 'Egg', 'Minced Beef', 'Pea']), 'Cook with chips: your main ingredients', chips.join(','));
+await page.locator('.cook-with .chip', { hasText: 'Egg' }).click();
+cards = await page.locator('.pick').allInnerTexts();
+check(cards.length >= 1 && cards.every(c => /Egg Fried Rice/.test(c)), 'Cook with Egg: only meals that use eggs', cards.join(' | '));
+await page.locator('.cook-with .chip', { hasText: 'All' }).click();
 check(await page.locator('.pick img').first().getAttribute('src') === 'https://www.themealdb.com/images/media/meals/101.jpg', 'card has the recipe photo');
 await shot('2-picks');
 
@@ -161,57 +187,76 @@ await page.locator('.pick', { hasText: 'Spaghetti Bolognese' }).click(); await p
 check(await page.locator('#rc-add').isDisabled() && /You have everything/.test(await page.locator('#rc-add').innerText()), 'nothing missing: button says "You have everything"');
 await page.locator('.sheet-wrap.open [data-close]').first().click(); await closed();
 
-// ---------- 5. Shuffle: max 3 a day, kept after reload ----------
-check(/Shuffle \(3 left today\)/.test(await page.locator('#pk-shuffle').innerText()), 'shuffle: 3 left today');
-await page.locator('#pk-shuffle').click(); await page.waitForSelector('#pk-shuffle:has-text("2 left")');
+// ---------- 5. Sets: up to 4 a day, back and forth, kept after reload ----------
+check(/New set · 3 left/.test(await page.locator('#pk-shuffle').innerText()) && /Set 1 of 1/.test(await page.locator('.sets').innerText()), 'sets: Set 1 of 1, 3 new sets left today');
+await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 2 of 2")');
 cards = await page.locator('.pick').allInnerTexts();
-check(cards.length === 2 && /Beef Lasagne/.test(cards[0]), 'shuffle moves Mediterranean to its next good match', cards[0]);
-await page.locator('#pk-shuffle').click(); await page.waitForSelector('#pk-shuffle:has-text("1 left")');
-await page.locator('#pk-shuffle').click(); await page.waitForSelector('#pk-shuffle:has-text("No shuffles")');
-check(await page.locator('#pk-shuffle').isDisabled() && /No shuffles left today/.test(await page.locator('#pk-shuffle').innerText()), 'after 3 shuffles the button is off');
+check(/Beef Lasagne/.test(cards[0]), 'new set moves Mediterranean to its next option', cards[0]);
+await shot('2b-set2');
+await page.locator('#pk-prev').click(); await page.waitForSelector('.sets:has-text("Set 1 of 2")');
+check(/Spaghetti Bolognese/.test(await page.locator('.pick').first().innerText()), 'back to set 1: the old picks are still there');
+await page.locator('#pk-next').click(); await page.waitForSelector('.sets:has-text("Set 2 of 2")');
+check(/Beef Lasagne/.test(await page.locator('.pick').first().innerText()), 'forward to set 2 again');
+await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 3 of 3")');
+await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 4 of 4")');
+check(await page.locator('#pk-shuffle').isDisabled() && /No more today/.test(await page.locator('#pk-shuffle').innerText()), 'after 4 sets no more new ones today');
 await page.reload({ waitUntil: 'networkidle' });
-await page.locator('#picks-open').click(); await page.waitForSelector('#pk-shuffle');
-check(await page.locator('#pk-shuffle').isDisabled(), 'shuffle limit kept after reopening the app');
-await page.locator('#pk-back').click(); await page.waitForSelector('#picks-open');
+await page.locator('[data-tab=picks]').click(); await page.waitForSelector('#pk-shuffle');
+check(await page.locator('#pk-shuffle').isDisabled() && /Set 4 of 4/.test(await page.locator('.sets').innerText()), 'sets and the daily cap kept after reopening the app');
+await page.locator('#pk-prev').click(); await page.waitForSelector('.sets:has-text("Set 3 of 4")');
+await page.locator('[data-tab=items]').click(); await page.waitForSelector('#picks-open');
 
-// ---------- 6. Item page: ingredient field, user fix remembered, rename re-maps ----------
+// ---------- 6. Item page: ingredient tags, filled in automatically, user choice remembered, rename re-maps ----------
+const tagsNow = () => page.locator('#e-tags .tag').evaluateAll(ts => ts.map(t => t.firstChild.textContent.trim()));
 await openItem('WW Beef Mince');
-check(await page.locator('#e-ing').inputValue() === 'minced beef', 'item page shows the ingredient');
-await page.locator('#e-ing').fill('lamb mince');
+check(JSON.stringify(await tagsNow()) === '["minced beef"]', 'item page shows the ingredient as a tag');
+await page.locator('#e-tags [data-untag="0"]').click();
+await page.locator('#e-ing').fill('lamb mince'); await page.locator('#e-ing').press('Enter');
+await page.locator('#e-ing').fill('beef'); await page.locator('#e-ing').press('Enter');
+check(JSON.stringify(await tagsNow()) === '["lamb mince","beef"]', 'remove a tag with ✕, add tags with Enter');
+await page.locator('#e-ing').scrollIntoViewIfNeeded(); await page.waitForTimeout(300);
+await shot('4-item-ingredient');
+await page.locator('#e-tags [data-untag="1"]').click();
 await page.locator('#e-save').click(); await closed();
 m = await readDb();
-check(byName('WW Beef Mince 500g') && m.items.find(i => i.name === 'WW Beef Mince 500g').ingredient === 'lamb mince' && m.items.find(i => i.name === 'WW Beef Mince 500g').ingredientBy === 'user', 'user fix saved on the item');
-check(m.kv.find(k => k.key === 'ingredientFixes')?.value?.['beef mince'] === 'lamb mince', 'fix remembered for next time');
+const beef = m.items.find(i => i.name === 'WW Beef Mince 500g');
+check(JSON.stringify(beef.ingredients) === '["lamb mince"]' && beef.ingredientBy === 'user', 'user choice saved on the item');
+check(JSON.stringify(m.kv.find(k => k.key === 'ingredientFixes')?.value?.['beef mince']) === '["lamb mince"]', 'choice remembered for next time');
 await page.locator('#q').fill('');
 await page.locator('#fab').click(); await page.locator('[data-a=manual]').click();
 await page.waitForSelector('#e-name');
 await page.locator('#e-name').fill('Coles Beef Mince 1kg'); await page.locator('#e-name').press('Tab');
-check(await page.locator('#e-ing').inputValue() === 'lamb mince', 'same product from another store uses the remembered fix');
+check(JSON.stringify(await tagsNow()) === '["lamb mince"]', 'same product from another store is filled in with the remembered choice');
+await page.locator('#e-noexp').check();
+await page.locator('#e-save').click(); await closed();
+await page.locator('#fab').click(); await page.locator('[data-a=manual]').click();
+await page.waitForSelector('#e-name');
+await page.locator('#e-name').fill('Chickpeas & Kidney Beans 400g'); await page.locator('#e-name').press('Tab');
+check(JSON.stringify(await tagsNow()) === '["chickpea","kidney bean"]', 'mixed can filled in automatically with both tags');
 await page.locator('#e-noexp').check();
 await page.locator('#e-save').click(); await closed();
 await openItem('Brown Onions');
 await page.locator('#e-name').fill('Red Capsicum'); await page.locator('#e-name').press('Tab');
-check(await page.locator('#e-ing').inputValue() === 'bell pepper', 'renaming updates the ingredient (capsicum → bell pepper)');
+check(JSON.stringify(await tagsNow()) === '["bell pepper"]', 'renaming updates the tags (capsicum → bell pepper)');
 await page.locator('#e-save').click(); await closed();
 await openItem('Tim Tams');
-check(await page.locator('#e-ing').inputValue() === '' && (await page.locator('#e-ing').getAttribute('placeholder')) === 'Not used for recipes', 'unmatched item shows "Not used for recipes"');
-await page.locator('#e-ing').scrollIntoViewIfNeeded(); await page.waitForTimeout(300);
-await shot('4-item-ingredient');
+check((await tagsNow()).length === 0 && /Not used for recipes/.test(await page.locator('#e-tags').innerText()), 'unmatched item shows "Not used for recipes"');
 await page.locator('.sheet-wrap.open .sheet-back').click(); await closed();
 m = await readDb();
-check(m.items.find(i => i.name === 'Red Capsicum')?.ingredient === 'bell pepper', 'renamed item saved with its new ingredient');
+check(JSON.stringify(m.items.find(i => i.name === 'Red Capsicum')?.ingredients) === '["bell pepper"]', 'renamed item saved with its new ingredient');
+check(JSON.stringify(m.items.find(i => i.name === 'Chickpeas & Kidney Beans 400g')?.ingredients) === '["chickpea","kidney bean"]', 'mixed can saved with both');
 
 // ---------- 7. Offline: recipes come from the phone ----------
 apiUp = false;
 const callsBefore = apiUrls.length;
 await page.reload({ waitUntil: 'networkidle' });
-await page.locator('#picks-open').click();
+await page.locator('[data-tab=picks]').click();
 await page.waitForSelector('.pick');
 check((await page.locator('.pick').count()) >= 1 && apiUrls.length === callsBefore, 'picks show from the saved recipes without calling TheMealDB');
 apiUp = true;
 
 // ---------- 8. Key in Settings ----------
-await page.locator('[data-tab=settings]').click();
+await page.locator('[data-settings]').click();
 await page.locator('#s-mealdb').fill('supporter123'); await page.locator('#s-mealdb').press('Tab');
 await page.waitForTimeout(800);
 check(apiUrls.some(u => u.includes('/api/json/v1/supporter123/search.php')), 'supporter key from Settings is used for recipe calls');
@@ -224,7 +269,7 @@ await page.waitForSelector('.receipt-tip');
 check(/Long receipt\? Take 2–3 close-ups \(top, middle, bottom\) for better results\./.test(await page.locator('.receipt-tip').innerText()), 'receipt screen shows the photo tip');
 await shot('5-receipt-tip');
 
-// ---------- 10. Nothing ready: "shop for" card shows what to buy ----------
+// ---------- 10. Nothing good anywhere: closest meals shown, marked "Not a good match" ----------
 await wipe();
 n = 100;
 await makeOldDb(5, {
@@ -236,11 +281,11 @@ await page.waitForFunction(() => /if you buy a few things/.test(document.querySe
 pass('banner: "1 idea if you buy a few things"');
 await page.locator('#picks-open').click();
 await page.waitForSelector('.pick');
-const shopCard = await page.locator('.pick').first().innerText();
-check(/Spag with Garlic[\s\S]*🛒 Buy Spaghetti/.test(shopCard), 'shop-for card: Spag with Garlic, buy Spaghetti', shopCard.replace(/\n/g, ' '));
-await shot('6-shop-for');
+const weakCard = await page.locator('.pick').first().innerText();
+check(/MEDITERRANEAN[\s\S]*Beef Lasagne[\s\S]*Have 3 of 5[\s\S]*Not a good match/i.test(weakCard), 'closest meal shown with "Not a good match"', weakCard.replace(/\n/g, ' '));
+await shot('6-not-good');
 await page.locator('.pick').first().click(); await page.waitForSelector('#rc-add');
-check(/Add missing to list \(1\)/.test(await page.locator('#rc-add').innerText()), 'shop-for detail: add the missing thing to the list');
+check(/Not a good match/.test(await page.locator('.sheet-wrap.open .warn-box').innerText()) && /Add missing to list \(2\)/.test(await page.locator('#rc-add').innerText()), 'detail says it is not a good match and offers what to buy');
 await page.locator('.sheet-wrap.open [data-close]').first().click(); await closed();
 
 await wipe();
