@@ -101,8 +101,12 @@ const meals = [
 eq(meals[0].ingredients.length, 7, 'parse: empty and null ingredient slots dropped');
 eq(neededIngredients(meals[0]).map(i => i.name), ['Minced Beef', 'Onions', 'Garlic Clove', 'Chopped Tomatoes', 'Lasagne Sheets'], 'needed: salt and olive oil ignored');
 eq(regionOf('Pakistani'), 'desi', 'region: Pakistani → Indian / Pakistani');
-eq(regionOf('Malaysian'), 'asian', 'region: Malaysian → Asian');
-eq(regionOf('Mexican'), null, 'region: Mexican is not one of the 4');
+eq(regionOf('Malaysian'), 'sea', 'region: Malaysian → South-East Asian');
+eq(regionOf('Thai'), 'sea', 'region: Thai → South-East Asian');
+eq(regionOf('Italian'), 'italian', 'region: Italian has its own group');
+eq(regionOf('Korean'), 'jpkr', 'region: Korean → Japanese & Korean');
+eq(regionOf('Mexican'), 'mexam', 'region: Mexican → Mexican & American');
+eq(regionOf('Polish'), null, 'region: Polish is not in the 8 groups');
 eq(splitSteps(meals[0].steps), ['Chop it.', 'Cook it.'], 'steps: STEP labels removed');
 eq(splitSteps('Boil water. Add pasta. Drain.'), ['Boil water.', 'Add pasta.', 'Drain.'], 'steps: one paragraph split into sentences');
 check(!isMain(meals.find(m => m.name === 'Hummus')!) && !isMain(meals.find(m => m.name === 'Greek Salad')!), 'mains only: hummus (starter) and salad (side) are not meals');
@@ -122,7 +126,7 @@ check(lasagne.hits['minced beef']?.expiring === true && !lasagne.hits['lasagne s
 const noChicken = pantry.filter(p => p.name !== 'Chicken');
 const cfr = scoreMeal(byName('Chicken Fried Rice'), noChicken)!;
 eq([cfr.have, cfr.total, cfr.tier, cfr.hero], [5, 6, 2, 'Chicken'], 'Chicken Fried Rice without chicken: 5 of 6 → tier 2, buy Chicken');
-const asian = rankRegion(meals, noChicken, 'asian').map(s => `${s.meal.name}:${s.tier}`);
+const asian = rankRegion(meals, noChicken, 'chinese').map(s => `${s.meal.name}:${s.tier}`);
 eq(asian.slice(0, 2), ['Fried Rice:1', 'Chicken Fried Rice:2'], 'ready meals before ones needing the main ingredient');
 check(!asian.some(x => x.startsWith('Honey Lemon')), 'tier 3 hidden while the cuisine has better options');
 const karahi = scoreMeal(byName('Chicken Karahi'), [P('chicken'), P('tomato'), P('ginger'), P('garlic'), P('green chilli')])!;
@@ -135,7 +139,7 @@ const legumes = [P('lentil', false, 'Lentils'), P('chickpea', false, 'Chickpeas'
 const chilli = scoreMeal(byName('Vegetarian Chilli'), legumes)!;
 check(!!chilli.hits['kidney bean'] && chilli.heroOk, 'veg chilli: kidney beans count as in stock (the main ingredient)', JSON.stringify(chilli.hits));
 const legCards = pickCards(meals, [...legumes, P('bell pepper'), P('chilli powder')]).map(c => `${c.region}:${c.meal.name}:${c.tier}`);
-eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'med:Beef Lasagne:2', 'desi:Rajma Chawal:1'],
+eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'italian:Beef Lasagne:2', 'desi:Rajma Chawal:1'],
   'legumes in stock: chilli and chana masala (✓ main) first; lasagne without mince only because it is 60%; chicken wings (50%, no chicken) hidden');
 
 // Rules: with the main ingredient a recipe always shows (under 60% = "not a good match"); without it only at 60%+.
@@ -170,8 +174,13 @@ check(new Set(pickCards(meals, pantry, 0).map(c => c.region)).size === Math.min(
 eq(setCount(all), Math.ceil(all.length / PER_SET), 'number of sets = recipes ÷ 4 (no repeats)');
 eq(setCount(all, 2), 2, 'sets capped at the daily limit');
 const onlyMed = allPicks(meals, [P('minced beef'), P('spaghetti'), P('onion')]);
-check(onlyMed.every(c => c.region === 'med' || c.region === 'aussie') && pickCards(meals, [P('minced beef'), P('spaghetti'), P('onion')], 0).length === Math.min(4, onlyMed.length), 'one or two cuisines: the set is still filled from them', onlyMed.map(c => c.meal.name).join(','));
+check(onlyMed.every(c => ['italian', 'aussie', 'mexam'].includes(c.region)) && pickCards(meals, [P('minced beef'), P('spaghetti'), P('onion')], 0).length === Math.min(4, onlyMed.length), 'one or two cuisines: the set is still filled from them', onlyMed.map(c => c.meal.name).join(','));
 eq(pickCards(meals, pantry, 99), [], 'past the last set: nothing (no repeats)');
+// Cuisine choice: only the chosen groups (none = all).
+eq([...new Set(allPicks(meals, pantry, undefined, [], ['italian']).map(c => c.region))], ['italian'], 'cuisine Italian: only Italian recipes');
+check(allPicks(meals, pantry, undefined, [], ['italian', 'chinese']).every(c => c.region === 'italian' || c.region === 'chinese') && allPicks(meals, pantry, undefined, [], ['italian', 'chinese']).some(c => c.region === 'chinese'), 'two cuisines: both, nothing else');
+eq(allPicks(meals, pantry).length, allPicks(meals, pantry, undefined, [], []).length, 'no cuisine chosen = all');
+check(pickCards(meals, pantry, 0, undefined, [], ['italian']).length === Math.min(4, allPicks(meals, pantry, undefined, [], ['italian']).length), 'one cuisine: its set is still filled up to 4');
 eq(pickCards(meals, [P('salt')]), [], 'cards: nothing in common, no cards');
 
 // ---------- Types: picked from the name ----------
@@ -217,7 +226,9 @@ const parsed = parseChef(aiAnswer, chefPantry, { diets: ['halal'] });
 eq(parsed.map(m => m.name), ['Chana Masala'], 'AI answer: diet-breaking (pork) and broken meals are dropped');
 eq([parsed[0].mainHave, parsed[0].buy], [true, ['coriander']], 'AI answer: "have" worked out from the pantry, not trusted from AI; basics not to buy');
 check(!('thumb' in parsed[0]), 'AI meals have no photo (emoji card)');
-eq(AI_TARGET, 6, 'every tap asks for up to 6 meals');
+eq(AI_TARGET, 4, 'every tap asks for up to 4 meals');
+check(/Only these cuisines: Italian, Chinese/.test(chefPrompt(chefPantry, { cuisines: ['Italian', 'Chinese'] })) && /Vary the cuisines/.test(chefPrompt(chefPantry, {})), 'AI prompt: chosen cuisines only, or a mix when All');
+check(pantrySig(chefPantry, ['italian']) !== pantrySig(chefPantry, ['desi']), 'changing cuisine = new ideas possible (Make more back on)');
 check(pantrySig(chefPantry) === pantrySig([...chefPantry].reverse()) && pantrySig(chefPantry) !== pantrySig([...chefPantry, { type: 'Lentils', ings: ['lentil'], expiring: false }]), 'grocery signature: same groceries = same; a new Type = different (Make more turns back on)');
 check(/Suggest 6 different/.test(chefPrompt(chefPantry, { count: 6 })) && /return fewer/.test(chefPrompt(chefPantry, { count: 6 })), 'prompt asks for the right number, fewer if not enough');
 // The real error: a stray character outside the JSON strings. Readable meals are kept; the app doesn't break.
@@ -241,14 +252,14 @@ const fake = (async (u: string) => {
 const loaded = await fetchAllMeals('', fake);
 eq(urls.length, 26, 'load: one request per letter');
 check(urls[0] === 'https://www.themealdb.com/api/json/v1/1/search.php?f=a', 'load: free test key 1 when no key is set', urls[0]);
-eq(loaded.map(m => m.name).sort(), ['Beef Lasagne', 'Chicken Karahi'], 'load: only main meals in the 4 regions are kept (Tacos and Hummus dropped)');
+eq(loaded.map(m => m.name).sort(), ['Beef Lasagne', 'Chicken Karahi', 'Tacos'], 'load: main meals in the 8 cuisine groups are kept (Hummus, a starter, dropped)');
 urls.length = 0;
 await fetchAllMeals('  ab12cd ', fake);
 check(urls[0] === 'https://www.themealdb.com/api/json/v2/ab12cd/search.php?f=a' && urls.length === 26, 'load: supporter key goes to the premium (v2) address; found recipes, so v1 not needed', `${urls[0]} ×${urls.length}`);
 // The bug: v1 with a supporter key answered "no recipes". Now v2 is tried first, then v1, and empty stays empty.
 urls.length = 0;
 const v1only = (async (u: string) => u.includes('/v2/') ? new Response(JSON.stringify({ meals: null })) : fake(u)) as typeof fetch;
-eq((await fetchAllMeals('ab12cd', v1only)).length, 2, 'load: if v2 finds nothing, v1 is tried with the key');
+eq((await fetchAllMeals('ab12cd', v1only)).length, 3, 'load: if v2 finds nothing, v1 is tried with the key');
 check(urls.length === 26 && urls.every(u => u.includes('/v1/ab12cd/')), 'load: v1 with the key after v2 found nothing', String(urls.length));
 eq(await fetchAllMeals('bad', (async () => new Response('', { status: 403 })) as typeof fetch), [], 'load: a key that does not work gives no recipes (the app keeps the saved ones)');
 

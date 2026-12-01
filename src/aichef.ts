@@ -10,9 +10,9 @@ import { dietOk, DIETS } from './diets.ts';
 export const AI_PER_DAY = 3; // taps a day, shared across all collections
 export const MIN_TYPES = 3;  // fewer ingredients than this: not enough to cook from
 /** Every tap asks for up to this many meals. Fewer back = that's all the good ideas for these groceries. */
-export const AI_TARGET = 6;
-/** The groceries a set of AI meals was made from (their Types). When this changes, new ideas are possible. */
-export const pantrySig = (pantry: ChefPantry[]) => pantry.map(p => p.type).sort().join('|');
+export const AI_TARGET = 4;
+/** The groceries (Types) and cuisines a set of AI meals was made from. When either changes, new ideas are possible. */
+export const pantrySig = (pantry: ChefPantry[], cuisines: string[] = []) => `${pantry.map(p => p.type).sort().join('|')}#${[...cuisines].sort().join(',')}`;
 export interface AiIngredient { name: string; qty: string; have: boolean; }
 export interface AiMeal {
   id: string; name: string; cuisine: string; emoji: string; minutes: number;
@@ -20,7 +20,7 @@ export interface AiMeal {
 }
 export interface ChefPantry { type: string; ings: string[]; expiring: boolean; }
 
-export function chefPrompt(pantry: ChefPantry[], o: { diets?: string[]; people?: number; spice?: string; avoid?: string[]; count?: number }) {
+export function chefPrompt(pantry: ChefPantry[], o: { diets?: string[]; people?: number; spice?: string; avoid?: string[]; count?: number; cuisines?: string[] }) {
   const have = pantry.map(p => `${p.type}${p.expiring ? ' (use soon)' : ''}`);
   const diets = (o.diets ?? []).map(d => DIETS.find(x => x.id === d)?.name ?? d);
   return `You are a home cook helping an Australian family decide what to cook today.
@@ -30,7 +30,7 @@ Suggest ${o.count ?? 3} different complete main meals (not sides, snacks or dess
 Use ingredients marked "use soon" first. Improvise with what they have; keep anything they must buy to 3 items or fewer per meal.
 Give simple swaps for anything missing where possible (e.g. "No cream? Use yoghurt").
 Serves ${o.people ?? 2}. Spice: ${o.spice ?? 'medium'}.${diets.length ? ` Must be: ${diets.join(', ')}. Never use ingredients that break these.` : ''}${o.avoid?.length ? ` Do not repeat: ${o.avoid.join(', ')}.` : ''}
-Vary the cuisines (e.g. Indian/Pakistani, Mediterranean, Asian, Aussie, Middle Eastern, Mexican).
+${o.cuisines?.length ? `Only these cuisines: ${o.cuisines.join(', ')}.` : 'Vary the cuisines (e.g. Aussie, Italian, Mediterranean/Middle Eastern, Indian/Pakistani, Chinese, Thai/Vietnamese, Japanese/Korean, Mexican).'}
 Return JSON only: {"meals":[{"name":string,"cuisine":string,"emoji":string,"minutes":number,"main":string,"ingredients":[{"name":string,"qty":string}],"swaps":[string],"steps":[string]}]}
 Keep steps short (5-8 steps). Ingredient names plain, e.g. "chickpeas", "onion". Plain English only, valid JSON, no extra text.`;
 }

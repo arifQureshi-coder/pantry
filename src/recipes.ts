@@ -10,12 +10,17 @@ export interface Meal { id: string; name: string; area: string; category?: strin
 export const MAIN_CATEGORIES = ['Beef', 'Chicken', 'Lamb', 'Pasta', 'Seafood', 'Vegetarian', 'Goat', 'Vegan'];
 const MAINS = new Set(MAIN_CATEGORIES.map(c => c.toLowerCase()));
 export const isMain = (m: Meal) => MAINS.has((m.category ?? '').trim().toLowerCase());
-export type Region = 'med' | 'aussie' | 'desi' | 'asian';
-export const REGIONS: { id: Region; name: string; areas: string[] }[] = [
-  { id: 'med', name: 'Mediterranean', areas: ['Greek', 'Italian', 'Spanish', 'Portuguese', 'French', 'Croatian', 'Moroccan', 'Tunisian', 'Turkish', 'Egyptian', 'Syrian', 'Lebanese', 'Algerian', 'Libyan'] },
-  { id: 'aussie', name: 'Aussie', areas: ['Australian', 'British', 'Irish'] },
-  { id: 'desi', name: 'Indian / Pakistani', areas: ['Indian', 'Pakistani'] },
-  { id: 'asian', name: 'Asian', areas: ['Chinese', 'Japanese', 'Malaysian'] },
+/** 8 cuisine groups that cover most Australian households. Each maps TheMealDB "area" values (and AI cuisine names). */
+export type Region = 'aussie' | 'italian' | 'med' | 'desi' | 'chinese' | 'sea' | 'jpkr' | 'mexam';
+export const REGIONS: { id: Region; name: string; icon: string; areas: string[] }[] = [
+  { id: 'aussie', name: 'Aussie & British', icon: '🇦🇺', areas: ['Australian', 'British', 'Irish', 'English', 'Scottish', 'Welsh'] },
+  { id: 'italian', name: 'Italian', icon: '🇮🇹', areas: ['Italian'] },
+  { id: 'med', name: 'Mediterranean & Middle Eastern', icon: '🫒', areas: ['Greek', 'Spanish', 'Portuguese', 'French', 'Croatian', 'Moroccan', 'Tunisian', 'Turkish', 'Egyptian', 'Syrian', 'Lebanese', 'Algerian', 'Libyan', 'Saudi Arabian', 'Persian', 'Iranian', 'Israeli', 'Middle Eastern', 'Mediterranean'] },
+  { id: 'desi', name: 'Indian & Pakistani', icon: '🇮🇳', areas: ['Indian', 'Pakistani', 'Bangladeshi', 'Sri Lankan', 'Nepali'] },
+  { id: 'chinese', name: 'Chinese', icon: '🥢', areas: ['Chinese'] },
+  { id: 'sea', name: 'South-East Asian', icon: '🌶️', areas: ['Thai', 'Vietnamese', 'Malaysian', 'Indonesian', 'Filipino', 'Singaporean', 'Burmese', 'Cambodian'] },
+  { id: 'jpkr', name: 'Japanese & Korean', icon: '🍱', areas: ['Japanese', 'Korean'] },
+  { id: 'mexam', name: 'Mexican & American', icon: '🌮', areas: ['Mexican', 'American', 'Canadian', 'Tex-Mex', 'Latin American'] },
 ];
 export const regionOf = (area: string): Region | null => REGIONS.find(r => r.areas.some(a => a.toLowerCase() === area.trim().toLowerCase()))?.id ?? null;
 export const regionName = (id: Region) => REGIONS.find(r => r.id === id)!.name;
@@ -155,8 +160,9 @@ export const PER_SET = 4;
  * Every recipe worth showing, in the order sets are filled: round 1 takes each cuisine's best (for variety),
  * round 2 each cuisine's next best, and so on. Within a round, main-ingredient recipes and good matches lead.
  */
-export function allPicks(meals: Meal[], pantry: PantryIng[], chip?: string, diets: string[] = []): Scored[] {
-  const lists = REGIONS.map(r => rankRegion(meals, pantry, r.id, chip, diets));
+export function allPicks(meals: Meal[], pantry: PantryIng[], chip?: string, diets: string[] = [], cuisines: string[] = []): Scored[] {
+  // Chosen cuisines only (none chosen = all).
+  const lists = REGIONS.filter(r => !cuisines.length || cuisines.includes(r.id)).map(r => rankRegion(meals, pantry, r.id, chip, diets));
   const out: Scored[] = [];
   const rank = (a: Scored, b: Scored) => Number(b.heroOk) - Number(a.heroOk) || Number(b.ratio >= GOOD_MATCH) - Number(a.ratio >= GOOD_MATCH) || b.rescue.length - a.rescue.length || b.ratio - a.ratio;
   for (let round = 0; lists.some(l => l.length > round); round++) out.push(...lists.map(l => l[round]).filter((x): x is Scored => !!x).sort(rank));
@@ -165,8 +171,8 @@ export function allPicks(meals: Meal[], pantry: PantryIng[], chip?: string, diet
 /** How many sets the recipes fill (each up to PER_SET cards), capped at max. */
 export const setCount = (picks: Scored[], max = Infinity) => Math.max(1, Math.min(max, Math.ceil(picks.length / PER_SET)));
 /** The cards for one set (offset = which set). */
-export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string, diets: string[] = []): Scored[] {
-  const all = allPicks(meals, pantry, chip, diets);
+export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string, diets: string[] = [], cuisines: string[] = []): Scored[] {
+  const all = allPicks(meals, pantry, chip, diets, cuisines);
   return all.slice(offset * PER_SET, offset * PER_SET + PER_SET);
 }
 

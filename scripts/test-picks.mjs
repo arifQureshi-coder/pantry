@@ -176,7 +176,7 @@ check(Object.keys(before).every(k => JSON.stringify(before[k]) === JSON.stringif
 check(await page.locator('#col-filter').inputValue() === 'regular', 'home shows Regular by default');
 await page.waitForFunction(() => /\d+ ideas? from what you have/.test(document.querySelector('#picks-open')?.textContent ?? ''), null, { timeout: 10000 });
 const banner = await page.locator('#picks-open').innerText();
-check(/2 ideas from what you have · 1 expiring soon/.test(banner), 'banner: "2 ideas from what you have · 1 expiring soon"', banner.replace(/\n/g, ' '));
+check(/3 ideas from what you have · 1 expiring soon/.test(banner), 'banner: "3 ideas from what you have · 1 expiring soon"', banner.replace(/\n/g, ' '));
 check(apiUrls.length === 26 && apiUrls[0].includes('/api/json/v1/1/search.php?f=a'), 'recipes loaded once with the free test key', `${apiUrls.length} calls`);
 await shot('1-home-banner');
 
@@ -191,9 +191,25 @@ let cards = await page.locator('.pick').allInnerTexts();
 const flat = c => c.replace(/\n/g, ' ');
 check(cards.length === 4, 'one card per cuisine', cards.map(flat).join(' | '));
 check(/Beef Lasagne[\s\S]*✓ Main: Beef mince[\s\S]*Have 5 of 5[\s\S]*Uses 1 expiring/i.test(cards[0]), 'first: Beef Lasagne, "✓ Main: Beef mince", Have 5 of 5 (Pasta covers lasagne sheets), rescue badge', flat(cards[0]));
-check(/Egg Fried Rice[\s\S]*✓ Main: Eggs[\s\S]*Have 4 of 5/i.test(cards[1]), 'then Egg Fried Rice with ✓ Main: Eggs', flat(cards[1]));
-check(/Cottage Pie[\s\S]*✓ Main: Beef mince[\s\S]*Have 2 of 6[\s\S]*Not a good match/i.test(cards[2]), 'main ingredient in stock: shown even at 2 of 6, marked ✓ Main and "Not a good match"', flat(cards[2]));
-check(/Chana Masala[\s\S]*🛒 Buy Chickpeas[\s\S]*Have 3 of 5/i.test(cards[3]) && !/Not a good match/.test(cards[3]), 'without the main ingredient only at 60%+, last ("🛒 Buy Chickpeas"); Emergency chickpeas not used', flat(cards[3]));
+check(/MEXICAN & AMERICAN[\s\S]*Beef Tacos[\s\S]*✓ Main: Beef mince/i.test(cards[1]) && /Egg Fried Rice[\s\S]*✓ Main: Eggs[\s\S]*Have 4 of 5/i.test(cards[2]), 'then Tacos and Egg Fried Rice with ✓ Main', `${flat(cards[1])} | ${flat(cards[2])}`);
+check(/Cottage Pie[\s\S]*✓ Main: Beef mince[\s\S]*Have 2 of 6[\s\S]*Not a good match/i.test(cards[3]), 'main ingredient in stock: shown even at 2 of 6, marked ✓ Main and "Not a good match"', flat(cards[3]));
+check((await page.locator('.page').innerText()).indexOf('these come first') < 0, 'no explanation note under the recipes');
+// Cuisine chips: pick Italian → only Italian; All → back.
+check(await page.locator('.cuisine-chips .chip.on').innerText() === 'All' && (await page.locator('.cuisine-chips .chip').count()) === 9, 'cuisine chips: All + 8 groups, All by default');
+await page.locator('[data-cuisine="italian"]').click();
+await page.waitForSelector('[data-cuisine="italian"].on');
+cards = await page.locator('.pick').allInnerTexts();
+check(cards.length >= 1 && cards.every(c => /^ITALIAN/.test(c)), 'Italian chosen: only Italian recipes', cards.map(flat).join(' | '));
+m = await readDb();
+check(JSON.stringify(m.kv.find(k => k.key === 'settings')?.value?.cuisines) === '["italian"]', 'cuisine choice remembered');
+await page.locator('[data-cuisine="chinese"]').click();
+await page.waitForSelector('[data-cuisine="chinese"].on');
+cards = await page.locator('.pick').allInnerTexts();
+check(cards.some(c => /^CHINESE/.test(c)) && cards.every(c => /^(ITALIAN|CHINESE)/.test(c)), 'Italian + Chinese: both, nothing else', cards.map(flat).join(' | '));
+await shot('2c-cuisines');
+await page.locator('[data-cuisine=""]').click();
+await page.waitForSelector('[data-cuisine=""].on');
+cards = await page.locator('.pick').allInnerTexts();
 check(!cards.some(c => /Karahi/.test(c)), 'without the main ingredient under 60% (karahi, 2 of 7): hidden');
 await shot('2-picks');
 await page.locator('#pk-col').selectOption('all');
@@ -214,7 +230,8 @@ check(m.shopping.filter(s => s.name === 'Soy Sauce' && !s.done).length === 1, 'S
 // ---------- 5. Sets: back and forth ----------
 check(/New set · 3 left/.test(await page.locator('#pk-shuffle').innerText()) && /Set 1 of 1/.test(await page.locator('.sets:not(.ai-sets)').innerText()), 'sets: Set 1 of 1, 3 new sets left today');
 await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 2 of 2")');
-check(/Spaghetti Bolognese/.test(await page.locator('.pick').first().innerText()), 'new set moves Mediterranean to its next option');
+const set2 = await page.locator('.pick').allInnerTexts();
+check(/Chana Masala[\s\S]*🛒 Buy Chickpeas[\s\S]*Have 3 of 5/i.test(set2[0]) && !/Not a good match/.test(set2[0]) && set2.some(c => /Spaghetti Bolognese/.test(c)), 'set 2: Chana Masala (no main, 60%: "🛒 Buy Chickpeas"; Emergency chickpeas not used) then more Italian', set2.map(flat).join(' | '));
 await page.locator('#pk-prev').click(); await page.waitForSelector('.sets:has-text("Set 1 of 2")');
 check(/Beef Lasagne/.test(await page.locator('.pick').first().innerText()), 'back to set 1: the old picks are still there');
 
@@ -297,7 +314,7 @@ check(/Spaghetti Bolognese[\s\S]*🛒 Buy beef mince/i.test(aiCards[1]), 'AI car
 check(await page.locator(`${aiSheet} .ai-card .ai-illu`).count() === 2 && await page.locator(`${aiSheet} .ai-card img`).count() === 0, 'AI meals use emoji cards, no photos');
 check(/2 of 3 left today/.test(await page.locator(`${aiSheet} .ai-left`).innerText()), 'AI Chef: 2 of 3 left today');
 const sent = aiPrompts[0] ?? '';
-check(/Suggest 6 different/.test(sent) && /Lamb mince \(use soon\)/.test(sent) && /Must be: Halal/.test(sent) && !/Chickpeas/.test(sent) && !/WW|7\.5|\$/.test(sent), 'AI asked for up to 6, Types from Regular only (no names, prices, emergency stock), expiring first, diet', sent.slice(0, 200));
+check(/Suggest 4 different/.test(sent) && /Lamb mince \(use soon\)/.test(sent) && /Must be: Halal/.test(sent) && !/Chickpeas/.test(sent) && !/WW|7\.5|\$/.test(sent), 'AI asked for up to 4, Types from Regular only (no names, prices, emergency stock), expiring first, diet', sent.slice(0, 200));
 // Fewer than 6 back: that's all the good ideas for these groceries; Make more is off (no tap wasted).
 check(/Only 2 good ideas from what you have in Regular/.test(await page.locator(aiSheet).innerText()), 'fewer than 6: says only 2 good ideas from what you have');
 check(await page.locator('#ai-more').isDisabled() && /That's all the good ideas for what's in Regular right now/.test(await page.locator('#ai-more').innerText()), '"Make more" off until the groceries change');
@@ -357,8 +374,8 @@ check(/1 of 3 left today/.test(await page.locator(`${aiSheet} .ai-left`).innerTe
 aiMode = 'six';
 await page.locator('#ai-more').click();
 await page.locator('#ai-last').click();
-await page.waitForFunction(() => document.querySelectorAll('.sheet.neon .ai-card').length >= 10, null, { timeout: 10000 });
-check(!/Only \d good idea/.test(await page.locator(aiSheet).innerText()) && /No more today/.test(await page.locator('#ai-more').innerText()), '6 back: no "only" note; Make more stops only because the tries are used up');
+await page.waitForFunction(() => document.querySelectorAll('.sheet.neon .ai-card').length >= 8, null, { timeout: 10000 });
+check(!/Only \d good idea/.test(await page.locator(aiSheet).innerText()) && /No more today/.test(await page.locator('#ai-more').innerText()), '4 back: no "only" note; Make more stops only because the tries are used up');
 await closeAi();
 // Testing helper: reset today's tries.
 await page.locator('header [data-settings]').click();
@@ -366,12 +383,12 @@ await page.locator('#s-ai-reset').click();
 await page.locator('[data-tab=picks]').click();
 check(/3 of 3 left today/.test(await page.locator('.ai-left').innerText()), 'Settings → "Reset today\'s AI tries" gives 3 again (for testing)');
 await openAi();
-check(await page.locator('#ai-more').isEnabled(), 'after a full 6 and a reset, Make more is on');
+check(await page.locator('#ai-more').isEnabled(), 'after a full 4 and a reset, Make more is on');
 await closeAi();
 aiMode = 'ok';
 await page.reload({ waitUntil: 'networkidle' });
 await page.locator('[data-tab=picks]').click();
-check(/See your AI recipes \(10\)/.test(await page.locator('#ai-go').innerText()), 'AI meals kept after reopening (total 10)', await page.locator('#ai-go').innerText());
+check(/See your AI recipes \(8\)/.test(await page.locator('#ai-go').innerText()), 'AI meals kept after reopening (total 8)', await page.locator('#ai-go').innerText());
 
 // Any unexpected error anywhere: friendly pop-up, app keeps working.
 await page.evaluate(() => setTimeout(() => { throw new Error('test boom'); }));

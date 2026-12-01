@@ -6,7 +6,7 @@ import { daysUntil, formatDate, parseExpiry } from './dates';
 import { lookupBarcode } from './off';
 import { askAI, extractReceipt, readExpiry, suggestCategory, suggestCategories, suggestIngredients, fileToJpeg, hasKey } from './ai';
 import { fixKey, canonical, isBasic } from './ingredients';
-import { allPicks, setCount, PER_SET, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
+import { allPicks, setCount, PER_SET, REGIONS, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
 import { FOOD_TYPES, TYPE_SECTIONS, typeById, typeIngredients, guessType, type FoodType } from './foodtypes';
 import { DIETS } from './diets';
 import { chefPrompt, parseChef, salvageMeals, pantrySig, AI_PER_DAY, AI_TARGET, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
@@ -936,6 +936,7 @@ const R = {
   meals: null as Meal[] | null, fetchedAt: 0, loading: false, error: '',
   day: { date: '', shuffles: 0, offset: 0 } as db.PicksDay, // offset = the set being viewed (0 … shuffles)
   col: db.REGULAR_ID as string, // "Cook from" collection; Regular by default so emergency stock stays untouched
+  chipScroll: 0, // keeps the cuisine row where it was after a tap
   memo: { key: '', all: [] as Scored[] },
 };
 const RECIPES_MAX_AGE = 7 * 864e5;
@@ -945,12 +946,14 @@ const pantryIngredients = (col = R.col): PantryIng[] => cookItems(col).map(i => 
   .map(({ i, t }) => ({ ingredients: typeIngredients(t, S.customTypes), expiring: freshness(i) === 'soon', name: t!.name, mix: t!.mix }))
   .filter(p => p.ingredients.length);
 const diets = () => S.settings.diets ?? [];
+const cuisines = () => (S.settings.cuisines ?? []).filter(c => REGIONS.some(r => r.id === c));
+const cuisineNames = () => cuisines().map(c => REGIONS.find(r => r.id === c)!.name);
 /** Every recipe worth showing, in set order. Worked out again only when the pantry, recipes, collection or diets change. */
 function bookPicks(col = R.col): Scored[] {
   if (!R.meals) return [];
   const pantry = pantryIngredients(col);
-  const key = `${R.fetchedAt}|${col}|${diets().join(',')}|${pantry.map(p => `${p.ingredients.join('+')}:${p.expiring ? 1 : 0}`).sort().join(',')}`;
-  if (R.memo.key !== key) R.memo = { key, all: allPicks(R.meals, pantry, undefined, diets()) };
+  const key = `${R.fetchedAt}|${col}|${diets().join(',')}|${cuisines().join(',')}|${pantry.map(p => `${p.ingredients.join('+')}:${p.expiring ? 1 : 0}`).sort().join(',')}`;
+  if (R.memo.key !== key) R.memo = { key, all: allPicks(R.meals, pantry, undefined, diets(), cuisines()) };
   return R.memo.all;
 }
 /** Sets you can flick through today: as many as the recipes fill, up to the first set plus the day's new sets. */
@@ -1033,8 +1036,7 @@ function picksView() {
   else if (!R.meals) body = `<div class="empty"><div class="empty-icon">🍳</div><h3>Recipes didn't load</h3><p>${esc(R.error || 'Connect to the internet to load recipes the first time.')}</p><button class="btn tonal" id="pk-retry">Try again</button></div>`;
   else if (!cookItems().length) body = `<div class="empty"><div class="empty-icon">🥕</div><h3>Nothing in ${esc(R.col === 'all' ? 'your pantry' : colOf(R.col).name)}</h3><p>Add groceries, or cook from another collection.</p></div>`;
   else if (!cards.length) body = '<div class="empty"><div class="empty-icon">🥕</div><h3>No ideas yet</h3><p>None of the recipes use what you have. Add a few more groceries, or check the Type on your items.</p></div>';
-  else body = `<div class="picks-grid">${cards.map(pickCardHtml).join('')}</div>
-    <p class="muted center small">✓ Main = you have the main ingredient; these come first, even when the match is weak (⚠️). Others show only when 60% or more of their ingredients match.</p>`;
+  else body = `<div class="picks-grid">${cards.map(pickCardHtml).join('')}</div>`;
   const nav = R.meals && cards.length && (sets > 1 || avail > 1) ? `<div class="sets">
       <button class="icon-btn" id="pk-prev" aria-label="Previous set" ${view > 0 ? '' : 'disabled'}>‹</button>
       <span>Set ${view + 1} of ${sets}</span>
@@ -1042,6 +1044,8 @@ function picksView() {
       <button class="btn tonal" id="pk-shuffle" ${more ? '' : 'disabled'} aria-label="${more ? `New set, ${left} left today` : !left ? 'No new sets left today' : 'No more recipes'}">🔀 ${more ? `New set · ${left} left` : !left ? 'No more today' : 'No more recipes'}</button></div>` : '';
   return `<header class="hdr"><h1>Pantry Picks</h1>${gearBtn()}</header>
     <div class="row-between picks-top">${cookFromSelect()}</div>
+    <div class="chips cuisine-chips" role="group" aria-label="Cuisine"><span class="muted small">Cuisine:</span>
+      <button class="chip ${cuisines().length ? '' : 'on'}" data-cuisine="">All</button>${REGIONS.map(r => `<button class="chip ${cuisines().includes(r.id) ? 'on' : ''}" data-cuisine="${r.id}">${r.icon} ${esc(r.name)}</button>`).join('')}</div>
     ${dietNote}
     ${aiChefHtml()}
     <h3 class="book-h">📖 From the recipe book</h3>
@@ -1053,6 +1057,19 @@ function picksView() {
 function bindPicks() {
   $('#pk-retry')?.addEventListener('click', () => ensureRecipes(true));
   $<HTMLSelectElement>('#pk-col')?.addEventListener('change', e => { R.col = (e.target as HTMLSelectElement).value; A.error = ''; render(); });
+  const row = document.querySelector<HTMLElement>('.cuisine-chips');
+  if (row) { row.scrollLeft = R.chipScroll; row.addEventListener('scroll', () => { R.chipScroll = row.scrollLeft; }, { passive: true }); }
+  // Cuisine: pick one or several, or All. Remembered for next time; the recipe book starts again at set 1.
+  document.querySelectorAll<HTMLElement>('[data-cuisine]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.cuisine!;
+    const set = new Set(cuisines());
+    if (!id) set.clear(); else if (set.has(id)) set.delete(id); else set.add(id);
+    S.settings.cuisines = REGIONS.map(r => r.id).filter(r => set.has(r));
+    if (S.settings.cuisines.length === REGIONS.length) S.settings.cuisines = [];
+    await db.saveSettings(S.settings);
+    R.day = { ...R.day, offset: 0 }; await db.savePicksDay(R.day);
+    const x = window.scrollY; render(); window.scrollTo(0, x);
+  });
   const sets = () => Math.min(R.day.shuffles + 1, setsAvailable());
   const cur = () => Math.min(R.day.offset, sets() - 1);
   const go = async (offset: number) => { R.day = { ...R.day, offset }; await db.savePicksDay(R.day); render(); };
@@ -1146,7 +1163,7 @@ function paintAiSheet() {
   const enough = chefPantry().length >= MIN_TYPES;
   const c = aiCol();
   const pantry = chefPantry();
-  const usedUp = !!c && c.full === false && c.sig === pantrySig(pantry);
+  const usedUp = !!c && c.full === false && c.sig === pantrySig(pantry, cuisines());
   const lastSet = c?.sets[c.sets.length - 1] ?? [];
   const card = (m: AiMeal) => `<button class="ai-card" data-ai="${esc(m.id)}">${aiEmoji(m)}
       <span class="ai-body"><span class="pick-region">✨ AI · ${esc(m.cuisine || 'Home style')} · ${m.minutes} min</span><b class="pick-name">${esc(m.name)}</b>
@@ -1175,7 +1192,7 @@ async function startAiRecipes() {
   if (!hasKey(S.settings)) { A.sheet?.close(); A.sheet = null; toast('Add your AI key in Settings first'); S.tab = 'settings'; render(); return; }
   if (chefPantry().length < MIN_TYPES) { A.error = `Not enough ingredients in ${colLabel()} yet. Add a few groceries first.`; if (A.sheet) paintAiSheet(); else render(); return; }
   const cc = aiCol();
-  if (cc && cc.full === false && cc.sig === pantrySig(chefPantry())) { openAiSheet(); return; } // all good ideas already made for these groceries
+  if (cc && cc.full === false && cc.sig === pantrySig(chefPantry(), cuisines())) { openAiSheet(); return; } // all good ideas already made for these groceries
   if (A.day.uses === AI_PER_DAY - 1) {
     const s = sheet(`<p>This is your last AI try today. Use it for <b>${esc(colLabel())}</b>?</p>
       <div class="sheet-foot"><button class="btn ghost" data-close>Not now</button><button class="btn primary" id="ai-last">Yes, make recipes</button></div>`, { title: 'Last AI try today' });
@@ -1192,7 +1209,7 @@ async function makeAiRecipes() {
   A.loading = true; A.error = ''; paintAiSheet();
   const prev = A.day.byCol[col];
   const ask = async () => {
-    const prompt = chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid: (prev?.sets ?? []).flat().map(m => m.name), count });
+    const prompt = chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid: (prev?.sets ?? []).flat().map(m => m.name), count, cuisines: cuisineNames() });
     let j: any;
     try { j = await askAI(S.settings, prompt, undefined, 0.5); }
     catch (e: any) { if (e?.raw) j = salvageMeals(e.raw); else throw e; } // broken text: keep the recipes that can be read
@@ -1205,7 +1222,7 @@ async function makeAiRecipes() {
     if (!meals.length) throw new Error('no meals');
     const sets = [...(prev?.sets ?? []), meals];
     const full = meals.length >= AI_TARGET;
-    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, byCol: { ...A.day.byCol, [col]: { sets, view: sets.length - 1, full, ...(full ? {} : { sig: pantrySig(pantry) }) } } };
+    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, byCol: { ...A.day.byCol, [col]: { sets, view: sets.length - 1, full, ...(full ? {} : { sig: pantrySig(pantry, cuisines()) }) } } };
     await db.saveAiDay(A.day);
   } catch {
     A.error = !navigator.onLine ? "You're offline. AI recipes need the internet." : 'Something went wrong. Please try again. (This didn\'t use a try.)';

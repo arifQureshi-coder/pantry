@@ -52,6 +52,7 @@ export interface Settings {
   homeView?: 'grid' | 'list';
   useAiScan?: boolean;  // default true; when false, expiry photos never call Gemini
   mealdbKey?: string;   // TheMealDB supporter key; empty = free test key '1'
+  cuisines?: string[];  // Pantry Picks cuisine choice (recipe book + AI); empty = all
   diets?: string[];     // recipe filters: halal, kosher, vegetarian, vegan, nut-free, gluten-free, dairy-free
   people?: number;      // AI Chef: how many to cook for
   spice?: 'mild' | 'medium' | 'hot'; // AI Chef

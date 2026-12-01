@@ -390,3 +390,8 @@ button.card:active { background: var(--surface-2); }
 @media (prefers-reduced-motion: reduce) { .ai-wand { animation: none; } }
 .ai-h { margin: 6px 0 2px; font-size: 14px; color: var(--muted); }
 .ai-h:first-child { color: #c026d3; }
+.cuisine-chips { display: flex; gap: 6px; overflow-x: auto; flex-wrap: nowrap; align-items: center; margin: 6px -16px 4px; padding: 2px 16px 6px; scrollbar-width: none; }
+.cuisine-chips::-webkit-scrollbar { display: none; }
+.cuisine-chips .chip { flex: none; white-space: nowrap; }
+.cuisine-chips .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.cuisine-chips > span { flex: none; }
