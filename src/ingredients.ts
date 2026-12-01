@@ -152,7 +152,15 @@ export function canonical(s: string) {
   const n = norm(s);
   return SYN.get(n) ?? n;
 }
-export const isBasic = (s: string) => BASIC_SET.has(canonical(s)) || BASIC_SET.has(norm(s));
+/** Words that only ever describe salt, pepper, oil or water ("cooking oil", "salt to taste", "oil for frying"). */
+const BASIC_WORDS = new Set(['salt', 'pepper', 'black', 'white', 'oil', 'olive', 'vegetable', 'cooking', 'neutral', 'canola', 'sunflower', 'rice', 'bran', 'water', 'to', 'taste', 'and', 'for', 'frying', 'sea', 'ground', 'cold', 'hot', 'boiling', 'warm', 'ice', 'pinch', 'of', 'extra', 'virgin', 'light', 'freshly', 'cracked', 'kosher', 'table', 'or', 'spray', 'as', 'needed', 'some', 'a', 'little', 'drizzle', 'splash', 'flaky']);
+const BASIC_CORE = new Set(['salt', 'pepper', 'oil', 'water', 'ice']);
+export const isBasic = (s: string) => {
+  if (BASIC_SET.has(canonical(s)) || BASIC_SET.has(norm(s))) return true;
+  const w = norm(s).split(' ').filter(Boolean);
+  // "rice" alone is food, not a basic; only counts as a describing word next to oil ("rice bran oil").
+  return w.length > 0 && w.some(x => BASIC_CORE.has(x)) && w.every(x => BASIC_WORDS.has(x)) && !(w.includes('rice') && !w.includes('oil'));
+};
 
 /** True when two plain ingredient names mean the same thing for cooking ("chicken" ~ "chicken breast", not "garlic" ~ "garlic powder"). */
 export function related(a: string, b: string) { return relatedCanon(canonical(a), canonical(b)); }

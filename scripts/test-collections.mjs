@@ -394,30 +394,44 @@ await page.locator('#shop-col').selectOption('col-guests');
 let shopNames = await page.locator('.shop .name').allInnerTexts();
 check(shopNames.length === 1 && /Prawns/.test(shopNames[0]), 'Guests shows only its shopping items', shopNames.join(', '));
 await page.locator('#shop-in').fill('Napkins'); await page.locator('#shop-in').press('Enter');
+await page.waitForSelector('.shop .name:has-text("Napkins")');
 await page.locator('#shop-col').selectOption('all');
 await page.locator('#shop-in').fill('Bread'); await page.locator('#shop-in').press('Enter');
+await page.waitForSelector('.shop .name:has-text("Bread")');
 m = await page.evaluate(() => new Promise(res => { const r = indexedDB.open('pantry'); r.onsuccess = () => { const q = r.result.transaction('shopping').objectStore('shopping').getAll(); q.onsuccess = () => { r.result.close(); res(q.result); }; }; }));
 check(m.find(x => x.name === 'Napkins')?.collectionId === 'col-guests' && m.find(x => x.name === 'Bread')?.collectionId === 'regular', 'manual adds go to the picked collection, or Regular under All');
 
-// ---------- 11. App-wide search ----------
+// ---------- 11. Search: pantry in the current collection and filters; the shopping list has its own ----------
 await page.locator('[data-tab=items]').click();
-await page.locator('#col-filter').selectOption('regular'); // search still looks everywhere
+await page.locator('#col-filter').selectOption('regular');
+check(/Search Regular/.test(await page.locator('#q').getAttribute('placeholder')), 'home search says which collection it searches');
 await page.locator('#q').fill('frozen');
 const results = (await page.locator('#search-results .item').allInnerTexts()).map(t => t.replace(/\s+/g, ' '));
-check(results.some(t => /Frozen Peas 1kg Frozen · Regular/.test(t)), 'search shows category and collection', results.join(' | '));
+check(results.some(t => /Frozen Peas 1kg Frozen · Regular/.test(t)) && !results.some(t => /Prawns/.test(t)), 'search stays in Regular (guest prawns not shown)', results.join(' | '));
 await page.locator('#q').fill('napkin');
-const shopHit = (await page.locator('#search-results .item').allInnerTexts()).map(t => t.replace(/\s+/g, ' '));
-check(shopHit.length === 1 && /Shopping list · Guests/.test(shopHit[0]), 'search finds shopping items, labelled as such', shopHit.join(' | '));
+check(await page.locator('[data-jump-shop]').count() === 0 && /No matches/.test(await page.locator('#results').innerText()), 'home search does not show shopping-list items');
 await page.locator('#q').fill('sparkling');
-check(await page.locator('[data-jump-item]').count() === 1, 'search finds items in other collections than the one picked');
+check(await page.locator('[data-jump-item]').count() === 0 && await page.locator('#search-all').count() === 1, 'guest item not found from Regular; offers "Search all collections"');
+await page.locator('#search-all').click();
+await page.waitForSelector('[data-jump-item]');
+check(await page.locator('#col-filter').inputValue() === 'all' && await page.locator('[data-jump-item]').count() === 1, 'search all collections finds it');
 await page.locator('[data-jump-item]').click();
 await page.waitForSelector('.sheet-wrap.open #e-name');
 check(/Sparkling/.test(await page.locator('#e-name').inputValue()), 'tapping a pantry result opens that item\'s editor');
 await page.locator('.sheet-back').click(); await closed();
-await page.locator('#q').fill('napkin');
-await page.locator('[data-jump-shop]').click();
-await page.waitForSelector('[data-sid].flash');
-check(/Napkins/.test(await page.locator('[data-sid].flash').innerText()), 'tapping a shopping result opens the shopping list at it');
+await page.locator('#q').fill('');
+// Shopping list search: only the shopping list, in the list's collection.
+await page.locator('[data-tab=shopping]').click();
+await page.waitForSelector('#shop-q');
+await page.locator('#shop-col').selectOption('all');
+await page.locator('#shop-q').fill('napk');
+let shopRows2 = await page.locator(".shop .name").allInnerTexts();
+check(shopRows2.length === 1 && /Napkins/.test(shopRows2[0]), 'shopping search finds Napkins', shopRows2.join(', '));
+await page.locator('#shop-col').selectOption('regular');
+shopRows2 = await page.locator('.shop .name').allInnerTexts();
+check(shopRows2.length === 0 && /No matches/.test(await page.locator('.page').innerText()), 'shopping search stays in the picked collection (Napkins are in Guests)');
+await page.locator('#shop-q').fill('');
+check((await page.locator('.shop .name').count()) > 0, 'clearing the search shows the list again');
 
 check(!errors.length, 'no page errors', errors.join(' | '));
 await browser.close();

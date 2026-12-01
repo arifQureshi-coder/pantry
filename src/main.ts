@@ -6,7 +6,7 @@ import { daysUntil, formatDate, parseExpiry } from './dates';
 import { lookupBarcode } from './off';
 import { askAI, extractReceipt, readExpiry, suggestCategory, suggestCategories, suggestIngredients, fileToJpeg, hasKey } from './ai';
 import { fixKey, canonical, isBasic } from './ingredients';
-import { pickCards, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
+import { allPicks, setCount, PER_SET, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
 import { FOOD_TYPES, TYPE_SECTIONS, typeById, typeIngredients, guessType, type FoodType } from './foodtypes';
 import { DIETS } from './diets';
 import { chefPrompt, parseChef, salvageMeals, mealCount, lowPantry, AI_PER_DAY, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
@@ -32,7 +32,7 @@ const S = {
   tab: 'items' as Tab,
   items: [] as Item[], cats: [] as Category[], cols: [] as Collection[], col: db.REGULAR_ID as string, shop: [] as ShopItem[], events: [] as WasteEvent[], purchases: [] as Purchase[],
   settings: db.DEFAULT_SETTINGS as Settings,
-  shopCol: db.REGULAR_ID as string, q: '', cat: 'all', loc: 'all' as 'all' | Location, sort: 'expiry' as 'expiry' | 'name' | 'added', view: 'grid' as ItemsView,
+  shopCol: db.REGULAR_ID as string, q: '', shopQ: '', cat: 'all', loc: 'all' as 'all' | Location, sort: 'expiry' as 'expiry' | 'name' | 'added', view: 'grid' as ItemsView,
   status: 'all' as StatusFilter,
   typeFixes: {} as Record<string, string>, customTypes: [] as FoodType[],
 };
@@ -257,7 +257,7 @@ function itemsView() {
     ${soon.length ? `<button class="banner ${soon.some(i => freshness(i) === 'expired') ? 'red' : ''}" id="soon">
         <span>⏰</span><span><b>${soon.length} item${soon.length > 1 ? 's' : ''} expiring soon</b><br><small>${esc(soon.slice(0, 3).map(i => i.name).join(', '))}${soon.length > 3 ? '…' : ''}</small></span><span>›</span></button>` : ''}
     <div id="picks-banner">${picksBannerHtml()}</div>
-    <div class="search"><span>🔎</span><input id="q" type="search" placeholder="Search pantry and shopping list" value="${esc(S.q)}" autocomplete="off"></div>
+    <div class="search"><span>🔎</span><input id="q" type="search" placeholder="Search ${esc(S.col === 'all' ? 'your pantry' : colOf(S.col).name)}" value="${esc(S.q)}" autocomplete="off"></div>
     <div class="row-between">
       <div class="tb-left"><button class="btn-filter ${n ? 'on' : ''}" id="filter-btn" aria-label="${n ? `Filter, ${n} active` : 'Filter'}">Filter${n ? `<b class="fbadge">${n}</b>` : ''}</button>
       <button class="btn-filter ${selecting ? 'on' : ''}" id="sel-btn">${selecting ? 'Cancel' : 'Select'}</button></div>
@@ -285,18 +285,16 @@ function resultsHtml() {
   return groupedView(list) + (selecting ? '' : clearButton(list.length));
 }
 
-// ---------- app-wide search: every pantry item (all categories and collections) plus the shopping list ----------
+// ---------- search: pantry items in the current collection and filters (the shopping list has its own search) ----------
 function searchResults() {
-  const q = S.q.trim().toLowerCase();
-  const items = active().filter(i => `${i.name} ${i.brand ?? ''} ${catOf(i.categoryId).name} ${colOf(colId(i)).name}`.toLowerCase().includes(q))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const shop = S.shop.filter(s => !s.done && s.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
-  if (!items.length && !shop.length) return `<div class="empty"><div class="empty-icon">🔎</div><h3>No matches</h3><p>Nothing in your pantry or shopping list matches “${esc(S.q.trim())}”.</p></div>`;
+  const items = filtered();
+  const narrowed = S.col !== 'all' || S.cat !== 'all' || S.loc !== 'all' || S.status !== 'all';
+  if (!items.length) return `<div class="empty"><div class="empty-icon">🔎</div><h3>No matches</h3><p>Nothing in ${esc(S.col === 'all' ? 'your pantry' : colOf(S.col).name)}${narrowed && (S.cat !== 'all' || S.loc !== 'all' || S.status !== 'all') ? ' with these filters' : ''} matches “${esc(S.q.trim())}”.</p>
+    ${narrowed ? '<button class="btn tonal" id="search-all">Search all collections, no filters</button>' : ''}</div>`;
   const row = (attr: string, icon: string, name: string, sub: string) =>
     `<li class="item sr" ${attr}><div class="thumb">${icon}</div><div class="meta"><div class="name">${esc(name)}</div><div class="sub">${esc(sub)}</div></div><span class="sr-go" aria-hidden="true">›</span></li>`;
-  return `<h3 class="filter-h">Search results · ${items.length + shop.length}</h3><ul class="list" id="search-results">
-    ${items.map(i => { const c = catOf(i.categoryId); return row(`data-jump-item="${i.id}"`, c.icon, i.name, `${c.name} · ${colOf(colId(i)).name}${i.quantity > 1 ? ` · ×${i.quantity}` : ''}`); }).join('')}
-    ${shop.map(s => row(`data-jump-shop="${s.id}"`, '🛒', s.name, `Shopping list · ${colOf(colId(s)).name}`)).join('')}</ul>`;
+  return `<h3 class="filter-h">Search results · ${items.length}</h3><ul class="list" id="search-results">
+    ${items.map(i => { const c = catOf(i.categoryId); return row(`data-jump-item="${i.id}"`, c.icon, i.name, `${c.name} · ${colOf(colId(i)).name}${i.quantity > 1 ? ` · ×${i.quantity}` : ''}`); }).join('')}</ul>`;
 }
 function flash(sel: string) {
   const el = document.querySelector<HTMLElement>(sel); if (!el) return;
@@ -443,7 +441,7 @@ function itemsMatching(over: Partial<FilterSet> = {}) {
   const f = { ...currentFilters(), ...over };
   const q = f.q.trim().toLowerCase();
   return active().filter(i => (f.col === 'all' || colId(i) === f.col) && (f.cat === 'all' || catKey(i.categoryId) === f.cat) && (f.loc === 'all' || i.location === f.loc) &&
-    (!q || `${i.name} ${i.brand ?? ''} ${catOf(i.categoryId).name}`.toLowerCase().includes(q)) &&
+    (!q || `${i.name} ${i.brand ?? ''} ${catOf(i.categoryId).name} ${typeOf(i)?.name ?? ''}`.toLowerCase().includes(q)) &&
     matchesStatus(i, f.status));
 }
 function matchesStatus(i: Item, status: StatusFilter = S.status) {
@@ -557,6 +555,7 @@ function bindResults() {
   });
   document.querySelectorAll<HTMLElement>('[data-jump-item]').forEach(li => li.onclick = () => { const it = S.items.find(i => i.id === li.dataset.jumpItem); if (it) editItem(it); });
   document.querySelectorAll<HTMLElement>('[data-jump-shop]').forEach(li => li.onclick = () => jumpToShop(li.dataset.jumpShop!));
+  $('#search-all')?.addEventListener('click', () => { S.col = 'all'; S.cat = 'all'; S.loc = 'all'; S.status = 'all'; render(); });
 }
 
 // ---------- clear pantry ----------
@@ -937,7 +936,7 @@ const R = {
   meals: null as Meal[] | null, fetchedAt: 0, loading: false, error: '',
   day: { date: '', shuffles: 0, offset: 0 } as db.PicksDay, // offset = the set being viewed (0 … shuffles)
   col: db.REGULAR_ID as string, // "Cook from" collection; Regular by default so emergency stock stays untouched
-  memo: { key: '', cards: [] as Scored[] },
+  memo: { key: '', all: [] as Scored[] },
 };
 const RECIPES_MAX_AGE = 7 * 864e5;
 const cookItems = (col = R.col) => active().filter(i => col === 'all' || colId(i) === col);
@@ -946,13 +945,21 @@ const pantryIngredients = (col = R.col): PantryIng[] => cookItems(col).map(i => 
   .map(({ i, t }) => ({ ingredients: typeIngredients(t, S.customTypes), expiring: freshness(i) === 'soon', name: t!.name, mix: t!.mix }))
   .filter(p => p.ingredients.length);
 const diets = () => S.settings.diets ?? [];
-/** The cards for the set being viewed. Worked out again only when the pantry, recipes, set, collection or diets change. */
-function todaysCards(col = R.col): Scored[] {
+/** Every recipe worth showing, in set order. Worked out again only when the pantry, recipes, collection or diets change. */
+function bookPicks(col = R.col): Scored[] {
   if (!R.meals) return [];
   const pantry = pantryIngredients(col);
-  const key = `${R.fetchedAt}|${R.day.offset}|${col}|${diets().join(',')}|${pantry.map(p => `${p.ingredients.join('+')}:${p.expiring ? 1 : 0}`).sort().join(',')}`;
-  if (R.memo.key !== key) R.memo = { key, cards: pickCards(R.meals, pantry, R.day.offset, undefined, diets()) };
-  return R.memo.cards;
+  const key = `${R.fetchedAt}|${col}|${diets().join(',')}|${pantry.map(p => `${p.ingredients.join('+')}:${p.expiring ? 1 : 0}`).sort().join(',')}`;
+  if (R.memo.key !== key) R.memo = { key, all: allPicks(R.meals, pantry, undefined, diets()) };
+  return R.memo.all;
+}
+/** Sets you can flick through today: as many as the recipes fill, up to the first set plus the day's new sets. */
+const setsAvailable = () => setCount(bookPicks(), MAX_SHUFFLES + 1);
+/** The cards in the set being viewed (up to 4). */
+function todaysCards(col = R.col): Scored[] {
+  const all = bookPicks(col);
+  const view = Math.min(R.day.offset, Math.max(0, Math.min(R.day.shuffles, setsAvailable() - 1)));
+  return all.slice(view * PER_SET, view * PER_SET + PER_SET);
 }
 async function loadPicksState() {
   const c = await db.getRecipeCache();
@@ -969,6 +976,8 @@ async function ensureRecipes(force = false) {
   R.loading = true; R.error = ''; repaintPicks();
   try {
     const meals = await fetchAllMeals(S.settings.mealdbKey ?? '');
+    // Never swap saved recipes for an empty answer.
+    if (!meals.length) throw new Error(S.settings.mealdbKey ? "TheMealDB key isn't working. Check it in Settings." : "Recipes didn't load. Try again later.");
     R.meals = meals; R.fetchedAt = Date.now();
     await db.saveRecipeCache({ fetchedAt: R.fetchedAt, meals });
   } catch (e: any) {
@@ -982,7 +991,7 @@ function picksBannerHtml() {
   let line: string;
   if (!R.meals) line = R.loading ? 'Finding ideas from what you have…' : 'Ideas from what you have';
   else {
-    const all = todaysCards();
+    const all = bookPicks().slice(0, PER_SET);
     const ready = all.filter(c => c.tier === 1);
     const expiring = new Set(ready.flatMap(c => c.rescue)).size;
     line = ready.length ? `${ready.length} idea${ready.length === 1 ? '' : 's'} from what you have${expiring ? ` · ${expiring} expiring soon` : ''}`
@@ -1012,7 +1021,11 @@ function cookFromSelect() {
 function picksView() {
   if (R.col !== 'all' && !S.cols.some(c => c.id === R.col)) R.col = db.REGULAR_ID;
   const cards = todaysCards();
-  const sets = R.day.shuffles + 1, left = Math.max(0, MAX_SHUFFLES - R.day.shuffles);
+  const avail = setsAvailable();
+  const sets = Math.min(R.day.shuffles + 1, avail);
+  const view = Math.min(R.day.offset, sets - 1);
+  const left = Math.max(0, MAX_SHUFFLES - R.day.shuffles);
+  const more = sets < avail && left > 0;
   const dietNote = diets().length ? `<p class="muted small">Diet: ${esc(diets().map(d => DIETS.find(x => x.id === d)?.name ?? d).join(', '))} · <button class="link" data-settings>change</button></p>` : '';
   let body: string;
   if (!R.meals && R.loading) body = '<div class="empty"><div class="spinner"></div><p>Loading recipes… This happens once; after that they work offline.</p></div>';
@@ -1021,11 +1034,11 @@ function picksView() {
   else if (!cards.length) body = '<div class="empty"><div class="empty-icon">🥕</div><h3>No ideas yet</h3><p>None of the recipes use what you have. Add a few more groceries, or check the Type on your items.</p></div>';
   else body = `<div class="picks-grid">${cards.map(pickCardHtml).join('')}</div>
     <p class="muted center small">✓ Main = you have the main ingredient; these come first, even when the match is weak (⚠️). Others show only when 60% or more of their ingredients match.</p>`;
-  const nav = R.meals && cards.length ? `<div class="sets">
-      <button class="icon-btn" id="pk-prev" aria-label="Previous set" ${R.day.offset > 0 ? '' : 'disabled'}>‹</button>
-      <span>Set ${R.day.offset + 1} of ${sets}</span>
-      <button class="icon-btn" id="pk-next" aria-label="Next set" ${R.day.offset < R.day.shuffles ? '' : 'disabled'}>›</button>
-      <button class="btn tonal" id="pk-shuffle" ${left ? '' : 'disabled'} aria-label="${left ? `New set, ${left} left today` : 'No new sets left today'}">🔀 ${left ? `New set · ${left} left` : 'No more today'}</button></div>` : '';
+  const nav = R.meals && cards.length && (sets > 1 || avail > 1) ? `<div class="sets">
+      <button class="icon-btn" id="pk-prev" aria-label="Previous set" ${view > 0 ? '' : 'disabled'}>‹</button>
+      <span>Set ${view + 1} of ${sets}</span>
+      <button class="icon-btn" id="pk-next" aria-label="Next set" ${view < sets - 1 ? '' : 'disabled'}>›</button>
+      <button class="btn tonal" id="pk-shuffle" ${more ? '' : 'disabled'} aria-label="${more ? `New set, ${left} left today` : !left ? 'No new sets left today' : 'No more recipes'}">🔀 ${more ? `New set · ${left} left` : !left ? 'No more today' : 'No more recipes'}</button></div>` : '';
   return `<header class="hdr"><h1>Pantry Picks</h1>${gearBtn()}</header>
     <div class="row-between picks-top">${cookFromSelect()}</div>
     ${dietNote}
@@ -1039,11 +1052,13 @@ function picksView() {
 function bindPicks() {
   $('#pk-retry')?.addEventListener('click', () => ensureRecipes(true));
   $<HTMLSelectElement>('#pk-col')?.addEventListener('change', e => { R.col = (e.target as HTMLSelectElement).value; A.error = ''; render(); });
+  const sets = () => Math.min(R.day.shuffles + 1, setsAvailable());
+  const cur = () => Math.min(R.day.offset, sets() - 1);
   const go = async (offset: number) => { R.day = { ...R.day, offset }; await db.savePicksDay(R.day); render(); };
-  $('#pk-prev')?.addEventListener('click', () => { if (R.day.offset > 0) void go(R.day.offset - 1); });
-  $('#pk-next')?.addEventListener('click', () => { if (R.day.offset < R.day.shuffles) void go(R.day.offset + 1); });
+  $('#pk-prev')?.addEventListener('click', () => { if (cur() > 0) void go(cur() - 1); });
+  $('#pk-next')?.addEventListener('click', () => { if (cur() < sets() - 1) void go(cur() + 1); });
   $('#pk-shuffle')?.addEventListener('click', async () => {
-    if (R.day.shuffles >= MAX_SHUFFLES) return;
+    if (R.day.shuffles >= MAX_SHUFFLES || sets() >= setsAvailable()) return;
     R.day = { ...R.day, shuffles: R.day.shuffles + 1, offset: R.day.shuffles + 1 };
     await db.savePicksDay(R.day); render();
   });
@@ -1081,7 +1096,7 @@ function openRecipe(c: Scored) {
 
 // ---------- AI Chef: personalised meals (own AI key for now; paid feature at launch) ----------
 // 3 taps a day shared across collections; a tap only counts when it works. Each collection keeps its own meals.
-const A = { day: { date: '', uses: 0, byCol: {} } as db.AiDay, loading: false, error: '' };
+const A = { day: { date: '', uses: 0, byCol: {} } as db.AiDay, loading: false, error: '', sheet: null as null | { el: HTMLElement; close: () => void } };
 const CUISINE_COLOURS: [RegExp, string][] = [[/indian|pakistan|desi/i, '#f59e0b,#ef4444'], [/ital|greek|medit|spanish|french|turk|leban|middle/i, '#22c55e,#0ea5e9'], [/chin|japan|malay|thai|asia|korea|viet/i, '#ef4444,#ec4899'], [/aus|brit|irish|american/i, '#6366f1,#22c55e'], [/mexic/i, '#f97316,#84cc16']];
 const cuisineGradient = (c: string) => (CUISINE_COLOURS.find(([re]) => re.test(c))?.[1] ?? '#8b5cf6,#ec4899');
 const aiEmoji = (m: AiMeal, big = false) => `<div class="${big ? 'recipe-img' : 'ai-img'} ai-illu" style="background:linear-gradient(135deg,${cuisineGradient(m.cuisine)})"><span>${esc(m.emoji)}</span></div>`;
@@ -1098,59 +1113,79 @@ function chefPantry(): ChefPantry[] {
   }
   return [...seen.values()];
 }
+/** On Pantry Picks: just the magic button. AI meals open in their own neon pop-up. */
 function aiChefHtml() {
   const left = Math.max(0, AI_PER_DAY - A.day.uses);
-  const types = chefPantry().length;
-  const enough = types >= MIN_TYPES;
+  const enough = chefPantry().length >= MIN_TYPES;
+  const c = aiCol();
+  const saved = c?.sets[c.view]?.length ?? 0;
+  const keyNote = hasKey(S.settings) ? '' : '<p class="muted small center">Uses your AI key: add a free Gemini key in ⚙️ Settings.</p>';
+  const title = saved ? `See your AI recipes (${saved})` : 'Make my recipes';
+  const sub = saved ? `Saved for ${esc(colLabel())} · tap to open` : !enough ? `Not enough ingredients in ${esc(colLabel())} yet` : `Personalised meals from your ${esc(colLabel())} groceries`;
+  return `<button class="magic" id="ai-go" ${!saved && (!left || !enough) ? 'disabled' : ''}>
+      <span class="magic-icon">✨🪄</span><span class="magic-text"><b>${title}</b><small>${sub}</small></span></button>
+    <p class="muted small center ai-left">${left ? `${left} of ${AI_PER_DAY} left today` : 'No AI recipes left today'} · shared across all collections</p>
+    ${keyNote}${!A.sheet && A.error ? `<p class="muted center">${esc(A.error)}</p>` : ''}`;
+}
+function bindAiChef() {
+  $('#ai-go')?.addEventListener('click', () => { const c = aiCol(); if (c?.sets.length) openAiSheet(); else void startAiRecipes(); });
+}
+/** The AI Chef pop-up: its own screen with a neon border, sets, "make more" and a close button. */
+function openAiSheet() {
+  if (A.sheet) return paintAiSheet();
+  const s = sheet('<div id="ai-body"></div>', { full: true, title: `✨ AI Chef · ${colLabel()}`, beforeClose: () => { A.sheet = null; A.error = ''; if (S.tab === 'picks') render(); return true; } });
+  s.el.classList.add('neon');
+  A.sheet = s;
+  paintAiSheet();
+}
+function paintAiSheet() {
+  const body = A.sheet?.el.querySelector<HTMLElement>('#ai-body');
+  if (!body) return;
+  const left = Math.max(0, AI_PER_DAY - A.day.uses);
+  const enough = chefPantry().length >= MIN_TYPES;
   const c = aiCol();
   const set = c?.sets[c.view] ?? [];
-  const keyNote = hasKey(S.settings) ? '' : '<p class="muted small center">Uses your AI key: add a free Gemini key in ⚙️ Settings.</p>';
-  const sub = A.loading ? 'Mixing what you have into something tasty'
-    : !enough ? `Not enough ingredients in ${esc(colLabel())} yet`
-    : `Personalised meals from your ${esc(colLabel())} groceries`;
   const cards = set.map(m => `<button class="ai-card" data-ai="${esc(m.id)}">${aiEmoji(m)}
       <span class="ai-body"><span class="pick-region">✨ AI · ${esc(m.cuisine || 'Home style')} · ${m.minutes} min</span><b class="pick-name">${esc(m.name)}</b>
       ${m.mainHave ? `<span class="main-ok">✓ Main: ${esc(m.main)}</span>` : `<span class="shop-for">🛒 Buy ${esc(m.main)}</span>`}
       <span class="pick-have">Have ${m.ingredients.filter(i => i.have).length} of ${m.ingredients.length}${m.buy.length ? ` · Buy: ${esc(m.buy.slice(0, 3).join(' + '))}` : ''}</span>
       ${m.swaps[0] ? `<span class="muted small">🔁 ${esc(m.swaps[0])}</span>` : ''}</span></button>`).join('');
   const nav = c && c.sets.length > 1 ? `<div class="sets ai-sets"><button class="icon-btn" id="ai-prev" ${c.view > 0 ? '' : 'disabled'} aria-label="Previous AI set">‹</button><span>AI set ${c.view + 1} of ${c.sets.length}</span><button class="icon-btn" id="ai-next" ${c.view < c.sets.length - 1 ? '' : 'disabled'} aria-label="Next AI set">›</button></div>` : '';
-  return `<button class="magic ${A.loading ? 'busy' : ''}" id="ai-go" ${A.loading || !left || !enough ? 'disabled' : ''}>
-      <span class="magic-icon">${A.loading ? '🪄' : '✨🪄'}</span>
-      <span class="magic-text"><b>${A.loading ? 'Cooking up ideas…' : set.length ? 'Make more recipes' : 'Make my recipes'}</b><small>${sub}</small></span></button>
-    <p class="muted small center ai-left">${left ? `${left} of ${AI_PER_DAY} left today` : 'No AI recipes left today'} · shared across all collections</p>
-    ${keyNote}
-    ${A.error ? `<p class="muted center">${esc(A.error)}</p>` : ''}
-    ${nav}
-    ${cards ? `<div class="ai-list">${cards}</div>` : ''}
-    ${c?.low && set.length ? '<p class="muted small center">Not enough ingredients for more ideas. Add a few groceries for more.</p>' : ''}`;
-}
-function bindAiChef() {
-  $('#ai-go')?.addEventListener('click', () => void startAiRecipes());
-  const view = async (d: number) => { const c = aiCol(); if (!c) return; c.view = Math.min(c.sets.length - 1, Math.max(0, c.view + d)); await db.saveAiDay(A.day); render(); };
-  $('#ai-prev')?.addEventListener('click', () => view(-1));
-  $('#ai-next')?.addEventListener('click', () => view(1));
-  document.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const c = aiCol(); const m = c?.sets[c.view]?.find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
+  body.innerHTML = `<p class="muted small center ai-left">${left ? `${left} of ${AI_PER_DAY} left today` : 'No AI recipes left today'} · shared across all collections</p>
+    ${A.loading ? '<div class="ai-loading"><div class="ai-wand">🪄</div><b>Cooking up ideas…</b><p class="muted">Mixing what you have into something tasty</p></div>' : ''}
+    ${A.error ? `<div class="warn-box"><p>${esc(A.error)}</p></div>` : ''}
+    ${!A.loading ? nav : ''}
+    ${!A.loading && cards ? `<div class="ai-list">${cards}</div>` : ''}
+    ${!A.loading && c?.low && set.length ? '<p class="muted small center">Not enough ingredients for more ideas. Add a few groceries for more.</p>' : ''}
+    ${!A.loading ? `<button class="magic small-magic" id="ai-more" ${!left || !enough ? 'disabled' : ''}><span class="magic-icon">✨</span><span class="magic-text"><b>${set.length ? 'Make more recipes' : 'Make my recipes'}</b><small>${!enough ? `Not enough ingredients in ${esc(colLabel())}` : left ? `${left} left today` : 'No more today'}</small></span></button>` : ''}
+    <p class="muted small center">Made by AI from your groceries. Check allergens and labels yourself.</p>`;
+  const view = async (d: number) => { const cc = aiCol(); if (!cc) return; cc.view = Math.min(cc.sets.length - 1, Math.max(0, cc.view + d)); await db.saveAiDay(A.day); paintAiSheet(); };
+  body.querySelector('#ai-prev')?.addEventListener('click', () => view(-1));
+  body.querySelector('#ai-next')?.addEventListener('click', () => view(1));
+  body.querySelector('#ai-more')?.addEventListener('click', () => void startAiRecipes());
+  body.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const cc = aiCol(); const m = cc?.sets[cc.view]?.find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
 }
 /** On the last tap of the day, check first: "Use it for Regular?" */
 async function startAiRecipes() {
   if (A.loading) return;
   if (A.day.date !== todayISO()) A.day = await db.getAiDay(todayISO());
   if (A.day.uses >= AI_PER_DAY) return toast('No more AI recipes today');
-  if (!hasKey(S.settings)) { toast('Add your AI key in Settings first'); S.tab = 'settings'; render(); return; }
-  if (chefPantry().length < MIN_TYPES) { A.error = `Not enough ingredients in ${colLabel()} yet. Add a few groceries first.`; render(); return; }
+  if (!hasKey(S.settings)) { A.sheet?.close(); A.sheet = null; toast('Add your AI key in Settings first'); S.tab = 'settings'; render(); return; }
+  if (chefPantry().length < MIN_TYPES) { A.error = `Not enough ingredients in ${colLabel()} yet. Add a few groceries first.`; if (A.sheet) paintAiSheet(); else render(); return; }
   if (A.day.uses === AI_PER_DAY - 1) {
     const s = sheet(`<p>This is your last AI try today. Use it for <b>${esc(colLabel())}</b>?</p>
       <div class="sheet-foot"><button class="btn ghost" data-close>Not now</button><button class="btn primary" id="ai-last">Yes, make recipes</button></div>`, { title: 'Last AI try today' });
-    $('#ai-last', s.el).onclick = () => { s.close(); void makeAiRecipes(); };
+    $('#ai-last', s.el).onclick = () => { s.close(); openAiSheet(); void makeAiRecipes(); };
     return;
   }
+  openAiSheet();
   await makeAiRecipes();
 }
 async function makeAiRecipes() {
   const col = R.col;
   const pantry = chefPantry();
   const count = mealCount(pantry.length);
-  A.loading = true; A.error = ''; render();
+  A.loading = true; A.error = ''; paintAiSheet();
   const prev = A.day.byCol[col];
   const ask = async () => {
     const prompt = chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid: (prev?.sets ?? []).flat().map(m => m.name), count });
@@ -1169,7 +1204,7 @@ async function makeAiRecipes() {
     await db.saveAiDay(A.day);
   } catch {
     A.error = !navigator.onLine ? "You're offline. AI recipes need the internet." : 'Something went wrong. Please try again. (This didn\'t use a try.)';
-  } finally { A.loading = false; if (S.tab === 'picks') render(); }
+  } finally { A.loading = false; paintAiSheet(); if (S.tab === 'picks') render(); }
 }
 function openAiRecipe(m: AiMeal) {
   const rows = m.ingredients.map(i => {
@@ -1183,7 +1218,7 @@ function openAiRecipe(m: AiMeal) {
     <h3>Steps</h3><ol class="recipe-steps">${m.steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>
     <p class="muted small">Made by AI from your groceries. Check allergens and labels yourself.</p>
     <div class="sheet-foot"><button class="btn ghost" data-close>Close</button><button class="btn primary" id="ai-add" ${m.buy.length ? '' : 'disabled'}>${m.buy.length ? `Add missing to list (${m.buy.length})` : 'You have everything'}</button></div>`, { full: true, title: m.name });
-  $('#ai-add', s.el).onclick = async () => { await addToShopping(m.buy); s.close(); render(); };
+  $('#ai-add', s.el).onclick = async () => { await addToShopping(m.buy); s.close(); render(); paintAiSheet(); };
 }
 
 // ---------- food Types ----------
@@ -1688,7 +1723,8 @@ function shopRow(s: ShopItem) {
 }
 function shoppingView() {
   if (S.shopCol !== 'all' && !S.cols.some(c => c.id === S.shopCol)) S.shopCol = 'all';
-  const inCol = S.shop.filter(s => S.shopCol === 'all' || colId(s) === S.shopCol);
+  const sq = S.shopQ.trim().toLowerCase();
+  const inCol = S.shop.filter(s => (S.shopCol === 'all' || colId(s) === S.shopCol) && (!sq || s.name.toLowerCase().includes(sq)));
   const open = inCol.filter(s => !s.done).sort((a, b) => b.addedAt - a.addedAt);
   const done = inCol.filter(s => s.done);
   const all = [...open, ...done];
@@ -1699,13 +1735,17 @@ function shoppingView() {
       <select id="shop-col" class="sort col-filter" aria-label="Collection"><option value="all" ${S.shopCol === 'all' ? 'selected' : ''}>All collections</option>
       ${sortedCols().map(c => `<option value="${esc(c.id)}" ${S.shopCol === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
     <form class="search" id="add-shop"><span>＋</span><input id="shop-in" placeholder="Add to ${esc(S.shopCol === 'all' ? colOf(db.REGULAR_ID).name : colOf(S.shopCol).name)}" autocomplete="off" enterkeyhint="done"></form>
+    <div class="search"><span>🔎</span><input id="shop-q" type="search" placeholder="Search ${esc(S.shopCol === 'all' ? 'shopping list' : colOf(S.shopCol).name + ' list')}" value="${esc(S.shopQ)}" autocomplete="off"></div>
     ${all.length ? (S.shopCol === 'all'
       ? groups.map(g => `<section class="shop-group" data-shopcol="${esc(g.c.id)}"><h3 class="filter-h">${esc(g.c.name)} <span class="muted">${g.rows.filter(s => !s.done).length}</span></h3><ul class="list shop">${g.rows.map(shopRow).join('')}</ul></section>`).join('')
       : `<ul class="list shop">${all.map(shopRow).join('')}</ul>`)
+      : sq ? `<div class="empty"><div class="empty-icon">🔎</div><h3>No matches</h3><p>Nothing on this list matches “${esc(S.shopQ.trim())}”.</p></div>`
       : `<div class="empty"><div class="empty-icon">🛒</div><h3>Nothing to buy</h3><p>Items you finish are added here automatically.</p></div>`}`;
 }
 function bindShopping() {
   $<HTMLSelectElement>('#shop-col')?.addEventListener('change', e => { S.shopCol = (e.target as HTMLSelectElement).value; render(); });
+  const sq = $<HTMLInputElement>('#shop-q');
+  sq.addEventListener('input', () => { S.shopQ = sq.value; const at = sq.selectionStart; render(); const n = $<HTMLInputElement>('#shop-q'); n.focus(); n.setSelectionRange(at, at); });
   $('#add-shop').onsubmit = async e => {
     e.preventDefault(); const v = $<HTMLInputElement>('#shop-in').value.trim(); if (!v) return;
     const si: ShopItem = { id: db.uid(), name: v, done: false, addedAt: Date.now(), collectionId: S.shopCol === 'all' ? db.REGULAR_ID : S.shopCol };

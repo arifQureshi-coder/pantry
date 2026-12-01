@@ -35,28 +35,36 @@ export function parseMeal(m: any): Meal | null {
   return { id: String(m.idMeal), name: String(m.strMeal).trim(), area: String(m.strArea ?? '').trim(), category: String(m.strCategory ?? '').trim(), thumb: String(m.strMealThumb ?? ''), steps: String(m.strInstructions ?? ''), ingredients };
 }
 
-/** Load every recipe in the 4 regions: one request per first letter (26 small requests), with the user's key or the free test key. */
-export async function fetchAllMeals(key: string, fetcher: typeof fetch = fetch): Promise<Meal[]> {
-  const base = API + encodeURIComponent(key.trim() || TEST_KEY) + '/search.php?f=';
+/** Every main meal in the 4 regions from one API address: one request per first letter (26 small requests). */
+async function fetchFrom(base: string, fetcher: typeof fetch): Promise<Meal[]> {
   const letters = 'abcdefghijklmnopqrstuvwxyz'.split('');
   const out = new Map<string, Meal>();
-  let ok = 0;
   // A few at a time: quick, without flooding the phone's connection.
   for (let i = 0; i < letters.length; i += 4) {
     const batch = await Promise.all(letters.slice(i, i + 4).map(async l => {
       const r = await fetcher(base + l);
-      if (r.status === 401 || r.status === 403) throw new Error('TheMealDB key was not accepted. Check it in Settings.');
+      if (r.status === 401 || r.status === 403) return [];
       if (!r.ok) throw new Error(`Recipes didn't load (HTTP ${r.status}). Try again later.`);
       const j = await r.json().catch(() => ({ meals: null }));
       return Array.isArray(j?.meals) ? j.meals : [];
     }));
-    for (const list of batch) { ok++; for (const raw of list) { const m = parseMeal(raw); if (m && regionOf(m.area) && isMain(m)) out.set(m.id, m); } }
+    for (const list of batch) for (const raw of list) { const m = parseMeal(raw); if (m && regionOf(m.area) && isMain(m)) out.set(m.id, m); }
   }
-  if (!ok) throw new Error("Recipes didn't load");
   return [...out.values()];
 }
+/**
+ * Load the recipes. With a supporter key: the premium (v2) address first, then v1, as TheMealDB lists premium
+ * endpoints under v2. Without a key: the free test key "1". An empty result is returned as empty — the caller
+ * never replaces saved recipes with it.
+ */
+export async function fetchAllMeals(key: string, fetcher: typeof fetch = fetch): Promise<Meal[]> {
+  const k = key.trim();
+  if (!k || k === TEST_KEY) return fetchFrom(`${API}${TEST_KEY}/search.php?f=`, fetcher);
+  const v2 = await fetchFrom(`https://www.themealdb.com/api/json/v2/${encodeURIComponent(k)}/search.php?f=`, fetcher);
+  if (v2.length) return v2;
+  return fetchFrom(`${API}${encodeURIComponent(k)}/search.php?f=`, fetcher);
+}
 
-/** One pantry item for recipes: its ingredients (several for a mixed can), whether it's expiring soon, its name. */
 export interface PantryIng { ingredients: string[]; expiring: boolean; name: string; mix?: boolean; }
 /**
  * tier 1: you have the main ingredient and 60%+ of the ingredients (a good match).
@@ -142,15 +150,24 @@ export function rankRegion(meals: Meal[], pantry: PantryIng[], region: Region, c
   return all.sort(order);
 }
 
-/** One card per cuisine. offset = which set (each shuffle is the next option in every cuisine). */
-export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string, diets: string[] = []): Scored[] {
+export const PER_SET = 4;
+/**
+ * Every recipe worth showing, in the order sets are filled: round 1 takes each cuisine's best (for variety),
+ * round 2 each cuisine's next best, and so on. Within a round, main-ingredient recipes and good matches lead.
+ */
+export function allPicks(meals: Meal[], pantry: PantryIng[], chip?: string, diets: string[] = []): Scored[] {
+  const lists = REGIONS.map(r => rankRegion(meals, pantry, r.id, chip, diets));
   const out: Scored[] = [];
-  for (const r of REGIONS) {
-    const list = rankRegion(meals, pantry, r.id, chip, diets);
-    if (list.length) out.push(list[offset % list.length]);
-  }
-  // Cards with the main ingredient in the pantry come first.
-  return out.sort((a, b) => Number(b.heroOk) - Number(a.heroOk) || Number(b.ratio >= GOOD_MATCH) - Number(a.ratio >= GOOD_MATCH));
+  const rank = (a: Scored, b: Scored) => Number(b.heroOk) - Number(a.heroOk) || Number(b.ratio >= GOOD_MATCH) - Number(a.ratio >= GOOD_MATCH) || b.rescue.length - a.rescue.length || b.ratio - a.ratio;
+  for (let round = 0; lists.some(l => l.length > round); round++) out.push(...lists.map(l => l[round]).filter((x): x is Scored => !!x).sort(rank));
+  return out;
+}
+/** How many sets the recipes fill (each up to PER_SET cards), capped at max. */
+export const setCount = (picks: Scored[], max = Infinity) => Math.max(1, Math.min(max, Math.ceil(picks.length / PER_SET)));
+/** The cards for one set (offset = which set). */
+export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string, diets: string[] = []): Scored[] {
+  const all = allPicks(meals, pantry, chip, diets);
+  return all.slice(offset * PER_SET, offset * PER_SET + PER_SET);
 }
 
 /** "Cook with" chips: the main-type ingredients in the pantry (proteins and legumes, plus peas). */

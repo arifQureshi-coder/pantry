@@ -2,7 +2,7 @@ import { guessType, typeIngredients, typeById, FOOD_TYPES } from '../src/foodtyp
 import { dietOk } from '../src/diets.ts';
 import { parseChef, chefPrompt, salvageMeals, mealCount, lowPantry } from '../src/aichef.ts';
 import { cleanName, mapIngredient, mapIngredients, related, isBasic, fixKey, INGREDIENT_NAMES } from '../src/ingredients.ts';
-import { parseMeal, scoreMeal, rankRegion, pickCards, cookWith, regionOf, splitSteps, fetchAllMeals, neededIngredients, heroKind, isMain, type Meal, type PantryIng } from '../src/recipes.ts';
+import { parseMeal, scoreMeal, rankRegion, pickCards, allPicks, setCount, PER_SET, cookWith, regionOf, splitSteps, fetchAllMeals, neededIngredients, heroKind, isMain, type Meal, type PantryIng } from '../src/recipes.ts';
 
 let fail = 0, pass = 0;
 function check(ok: boolean, msg: string, detail = '') {
@@ -135,7 +135,7 @@ const legumes = [P('lentil', false, 'Lentils'), P('chickpea', false, 'Chickpeas'
 const chilli = scoreMeal(byName('Vegetarian Chilli'), legumes)!;
 check(!!chilli.hits['kidney bean'] && chilli.heroOk, 'veg chilli: kidney beans count as in stock (the main ingredient)', JSON.stringify(chilli.hits));
 const legCards = pickCards(meals, [...legumes, P('bell pepper'), P('chilli powder')]).map(c => `${c.region}:${c.meal.name}:${c.tier}`);
-eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'med:Beef Lasagne:2'],
+eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'med:Beef Lasagne:2', 'desi:Rajma Chawal:1'],
   'legumes in stock: chilli and chana masala (✓ main) first; lasagne without mince only because it is 60%; chicken wings (50%, no chicken) hidden');
 
 // Rules: with the main ingredient a recipe always shows (under 60% = "not a good match"); without it only at 60%+.
@@ -163,6 +163,15 @@ check(pickCards(meals, legumes, 0, 'pea').every(c => neededIngredients(c.meal).s
 const s0 = pickCards(meals, pantry, 0).map(c => c.meal.name), s1 = pickCards(meals, pantry, 1).map(c => c.meal.name);
 check(JSON.stringify(s0) !== JSON.stringify(s1) && JSON.stringify(pickCards(meals, pantry, 0).map(c => c.meal.name)) === JSON.stringify(s0), 'sets: set 2 differs and set 1 comes back the same', `${s0} | ${s1}`);
 eq(pickCards(meals, []), [], 'cards: empty pantry, no cards');
+// Sets: up to 4 cards, each cuisine's best first, then filled from any cuisine; no empty or repeated sets.
+const all = allPicks(meals, pantry);
+check(all.length > PER_SET && pickCards(meals, pantry, 0).length === PER_SET, 'a set has 4 cards when there are enough recipes', String(all.length));
+check(new Set(pickCards(meals, pantry, 0).map(c => c.region)).size === Math.min(4, new Set(all.map(c => c.region)).size), 'set 1 has one recipe per cuisine first');
+eq(setCount(all), Math.ceil(all.length / PER_SET), 'number of sets = recipes ÷ 4 (no repeats)');
+eq(setCount(all, 2), 2, 'sets capped at the daily limit');
+const onlyMed = allPicks(meals, [P('minced beef'), P('spaghetti'), P('onion')]);
+check(onlyMed.every(c => c.region === 'med' || c.region === 'aussie') && pickCards(meals, [P('minced beef'), P('spaghetti'), P('onion')], 0).length === Math.min(4, onlyMed.length), 'one or two cuisines: the set is still filled from them', onlyMed.map(c => c.meal.name).join(','));
+eq(pickCards(meals, pantry, 99), [], 'past the last set: nothing (no repeats)');
 eq(pickCards(meals, [P('salt')]), [], 'cards: nothing in common, no cards');
 
 // ---------- Types: picked from the name ----------
@@ -235,10 +244,18 @@ check(urls[0] === 'https://www.themealdb.com/api/json/v1/1/search.php?f=a', 'loa
 eq(loaded.map(m => m.name).sort(), ['Beef Lasagne', 'Chicken Karahi'], 'load: only main meals in the 4 regions are kept (Tacos and Hummus dropped)');
 urls.length = 0;
 await fetchAllMeals('  ab12cd ', fake);
-check(urls[0].includes('/v1/ab12cd/search.php'), 'load: supporter key from Settings goes in the URL', urls[0]);
-let err = '';
-try { await fetchAllMeals('bad', (async () => new Response('', { status: 403 })) as typeof fetch); } catch (e: any) { err = e.message; }
-check(/key was not accepted/.test(err), 'load: bad key gives a clear message', err);
+check(urls[0] === 'https://www.themealdb.com/api/json/v2/ab12cd/search.php?f=a' && urls.length === 26, 'load: supporter key goes to the premium (v2) address; found recipes, so v1 not needed', `${urls[0]} ×${urls.length}`);
+// The bug: v1 with a supporter key answered "no recipes". Now v2 is tried first, then v1, and empty stays empty.
+urls.length = 0;
+const v1only = (async (u: string) => u.includes('/v2/') ? new Response(JSON.stringify({ meals: null })) : fake(u)) as typeof fetch;
+eq((await fetchAllMeals('ab12cd', v1only)).length, 2, 'load: if v2 finds nothing, v1 is tried with the key');
+check(urls.length === 26 && urls.every(u => u.includes('/v1/ab12cd/')), 'load: v1 with the key after v2 found nothing', String(urls.length));
+eq(await fetchAllMeals('bad', (async () => new Response('', { status: 403 })) as typeof fetch), [], 'load: a key that does not work gives no recipes (the app keeps the saved ones)');
+
+// ---------- basics are never "to buy" ----------
+for (const b of ['Cooking oil', 'cooking oil', 'Oil for frying', 'Salt to taste', 'Salt and pepper', 'Freshly cracked black pepper', 'Extra virgin olive oil', 'Rice bran oil', 'Warm water', 'Neutral oil']) check(isBasic(b), `basic: ${b}`);
+for (const f of ['Sesame oil', 'Bell pepper', 'Red pepper', 'Rice', 'Black beans', 'Ground beef', 'Coconut water', 'Peppercorns']) check(!isBasic(f), `not a basic: ${f}`);
+eq(parseChef({ meals: [{ name: 'Tuna Curry', cuisine: 'Indian', main: 'tuna', ingredients: [{ name: 'tuna' }, { name: 'cooking oil' }, { name: 'onion' }], steps: ['Cook'] }] }, [{ type: 'Tuna', ings: ['tuna'], expiring: false }])[0].buy, ['onion'], 'AI recipe: cooking oil not listed under Buy');
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
