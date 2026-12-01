@@ -353,6 +353,14 @@ await page.locator('#oops-ok').click();
 check(await page.locator('.oops').count() === 0 && await page.locator('[data-tab=items]').isEnabled(), 'pop-up closes and the app keeps working');
 errors.splice(0, errors.length, ...errors.filter(e => !/test boom/.test(e)));
 
+// ---------- 8b. An empty saved recipe list (old key bug) is loaded again ----------
+await page.evaluate(() => new Promise(res => { const r = indexedDB.open('pantry'); r.onsuccess = () => { const t = r.result.transaction('kv', 'readwrite'); t.objectStore('kv').put({ key: 'recipes', value: { fetchedAt: Date.now(), meals: [] } }); t.oncomplete = () => { r.result.close(); res(); }; }; }));
+const before8b = apiUrls.length;
+await page.reload({ waitUntil: 'networkidle' });
+await page.locator('[data-tab=picks]').click();
+await page.waitForSelector('.pick');
+check(apiUrls.length > before8b, 'empty saved recipes are loaded again (not kept for a week)');
+
 // ---------- 9. Offline recipe book, receipt tip, empty pantry ----------
 apiUp = false;
 const callsBefore = apiUrls.length;

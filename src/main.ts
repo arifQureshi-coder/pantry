@@ -971,8 +971,9 @@ async function loadPicksState() {
 async function ensureRecipes(force = false) {
   if (R.loading) return;
   // Recipes saved before meal types were kept can't be filtered to mains: load them again.
-  const fresh = R.meals && Date.now() - R.fetchedAt < RECIPES_MAX_AGE && R.meals.every(m => m.category !== undefined);
-  if (!force && (fresh || (R.meals && !navigator.onLine))) return;
+  // An empty saved list (from the old key bug) is never "fresh": load again.
+  const fresh = !!R.meals?.length && Date.now() - R.fetchedAt < RECIPES_MAX_AGE && R.meals.every(m => m.category !== undefined);
+  if (!force && (fresh || (R.meals?.length && !navigator.onLine))) return;
   R.loading = true; R.error = ''; repaintPicks();
   try {
     const meals = await fetchAllMeals(S.settings.mealdbKey ?? '');
