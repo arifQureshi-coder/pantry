@@ -41,9 +41,22 @@ function parseJSON(text: string) {
   e.raw = text; throw e;
 }
 
+/** When the AI's free daily allowance comes back: Google resets it at midnight Pacific time. Shown in the phone's own time. */
+export function aiResetTime(now = new Date()) {
+  const la = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' }).formatToParts(now);
+  const v = (t: string) => +(la.find(p => p.type === t)?.value ?? 0);
+  const msLeft = ((24 - v('hour')) * 3600 - v('minute') * 60 - v('second')) * 1000;
+  return new Date(now.getTime() + msLeft).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+}
+/** Friendly wording for AI limits: the daily free allowance is used up, or too many requests in a minute. */
+export function limitMessage(raw: string) {
+  return /per.?day|perday|daily|quota/i.test(raw)
+    ? `Your free AI limit is used up for now. It resets around ${aiResetTime()}. Your saved recipes still work.`
+    : 'The AI is busy right now (too many requests in a minute). Wait a minute and try again.';
+}
 function httpError(msg: string, status: number) {
-  const e = new Error(status === 429 ? `${msg} (rate limit: wait a minute and try again)` : msg) as Error & { status: number };
-  e.status = status; return e;
+  const e = new Error(status === 429 ? limitMessage(msg) : msg) as Error & { status: number; limit?: boolean };
+  e.status = status; if (status === 429) e.limit = true; return e;
 }
 
 function imageList(images?: string | string[]) {

@@ -73,6 +73,7 @@ const AI_MEALS = { meals: [
 await ctx.route(/generativelanguage\.googleapis\.com/, route => {
   const body = JSON.parse(route.request().postData() || '{}');
   aiPrompts.push(body.contents?.[0]?.parts?.[0]?.text ?? '');
+  if (aiMode === 'limit') return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.6-flash. GenerateRequestsPerDayPerProjectPerModel-FreeTier' } }) });
   // aiMode: 'ok' = clean JSON; 'broken' = a stray character between meals (the real bug); 'garbage' = nothing usable.
   const six = { meals: [AI_MEALS.meals[0], ...['Lamb Karahi', 'Lamb Pulao', 'Lamb Kofta', 'Lamb Wraps', 'Lamb Pasta'].map(name => ({ ...AI_MEALS.meals[0], name }))] };
   const text = aiMode === 'six' ? JSON.stringify(six) : aiMode === 'garbage' ? 'Sorry 而 I cannot' : aiMode === 'broken'
@@ -176,7 +177,7 @@ check(Object.keys(before).every(k => JSON.stringify(before[k]) === JSON.stringif
 check(await page.locator('#col-filter').inputValue() === 'regular', 'home shows Regular by default');
 await page.waitForFunction(() => /\d+ ideas? from what you have/.test(document.querySelector('#picks-open')?.textContent ?? ''), null, { timeout: 10000 });
 const banner = await page.locator('#picks-open').innerText();
-check(/3 ideas from what you have · 1 expiring soon/.test(banner), 'banner: "3 ideas from what you have · 1 expiring soon"', banner.replace(/\n/g, ' '));
+check(/4 ideas from what you have · 1 expiring soon/.test(banner), 'banner: "4 ideas from what you have · 1 expiring soon"', banner.replace(/\n/g, ' '));
 check(apiUrls.length === 26 && apiUrls[0].includes('/api/json/v1/1/search.php?f=a'), 'recipes loaded once with the free test key', `${apiUrls.length} calls`);
 await shot('1-home-banner');
 
@@ -189,10 +190,10 @@ check(await page.locator('#pk-col').inputValue() === 'regular' && (await page.lo
 check(await page.locator('#ai-go').isVisible() && /Make my recipes/.test(await page.locator('#ai-go').innerText()), 'big "Make my recipes" magic button on top');
 let cards = await page.locator('.pick').allInnerTexts();
 const flat = c => c.replace(/\n/g, ' ');
-check(cards.length === 4, 'one card per cuisine', cards.map(flat).join(' | '));
+check(cards.length === 4 && /8 recipes match/.test(await page.locator('.book-h').innerText()), '4 cards per set; "7 recipes match"', cards.map(flat).join(' | '));
 check(/Beef Lasagne[\s\S]*✓ Main: Beef mince[\s\S]*Have 5 of 5[\s\S]*Uses 1 expiring/i.test(cards[0]), 'first: Beef Lasagne, "✓ Main: Beef mince", Have 5 of 5 (Pasta covers lasagne sheets), rescue badge', flat(cards[0]));
 check(/MEXICAN & AMERICAN[\s\S]*Beef Tacos[\s\S]*✓ Main: Beef mince/i.test(cards[1]) && /Egg Fried Rice[\s\S]*✓ Main: Eggs[\s\S]*Have 4 of 5/i.test(cards[2]), 'then Tacos and Egg Fried Rice with ✓ Main', `${flat(cards[1])} | ${flat(cards[2])}`);
-check(/Cottage Pie[\s\S]*✓ Main: Beef mince[\s\S]*Have 2 of 6[\s\S]*Not a good match/i.test(cards[3]), 'main ingredient in stock: shown even at 2 of 6, marked ✓ Main and "Not a good match"', flat(cards[3]));
+check(/Spaghetti Bolognese[\s\S]*✓ Main/i.test(cards[3]) && cards.every(c => /✓ Main/.test(c) && !/Not a good match/.test(c)), 'set 1 is all main ingredient + good match', flat(cards[3]));
 check((await page.locator('.page').innerText()).indexOf('these come first') < 0, 'no explanation note under the recipes');
 // Cuisine chips: pick Italian → only Italian; All → back.
 check(await page.locator('.cuisine-chips .chip.on').innerText() === 'All' && (await page.locator('.cuisine-chips .chip').count()) === 9, 'cuisine chips: All + 8 groups, All by default');
@@ -227,13 +228,30 @@ await page.locator('#rc-add').click(); await closed();
 m = await readDb();
 check(m.shopping.filter(s => s.name === 'Soy Sauce' && !s.done).length === 1, 'Soy Sauce added to the shopping list');
 
-// ---------- 5. Sets: back and forth ----------
-check(/New set · 3 left/.test(await page.locator('#pk-shuffle').innerText()) && /Set 1 of 1/.test(await page.locator('.sets:not(.ai-sets)').innerText()), 'sets: Set 1 of 1, 3 new sets left today');
-await page.locator('#pk-shuffle').click(); await page.waitForSelector('.sets:has-text("Set 2 of 2")');
+// ---------- 5. Sets: no daily cap; swipe or tap; order main+good → main+weaker → rest ----------
+const swipe = dx => page.evaluate(dx => {
+  const g = document.getElementById('pk-grid'); const r = g.getBoundingClientRect();
+  const mk = x => new Touch({ identifier: 1, target: g, clientX: x, clientY: r.top + 40 });
+  const x0 = r.left + r.width / 2;
+  g.dispatchEvent(new TouchEvent('touchstart', { touches: [mk(x0)], changedTouches: [mk(x0)], bubbles: true }));
+  g.dispatchEvent(new TouchEvent('touchend', { touches: [], changedTouches: [mk(x0 + dx)], bubbles: true }));
+}, dx);
+check(await page.locator('#pk-shuffle').count() === 0 && /Set 1 of 2/.test(await page.locator('.sets').innerText()) && await page.locator('.sets .dots i').count() === 2, 'no "New set" button or daily cap: Set 1 of 2 with dots');
+await swipe(-120);
+await page.waitForSelector('.sets:has-text("Set 2 of 2")');
 const set2 = await page.locator('.pick').allInnerTexts();
-check(/Chana Masala[\s\S]*🛒 Buy Chickpeas[\s\S]*Have 3 of 5/i.test(set2[0]) && !/Not a good match/.test(set2[0]) && set2.some(c => /Spaghetti Bolognese/.test(c)), 'set 2: Chana Masala (no main, 60%: "🛒 Buy Chickpeas"; Emergency chickpeas not used) then more Italian', set2.map(flat).join(' | '));
+check(/Cottage Pie[\s\S]*✓ Main: Beef mince[\s\S]*Have 2 of 6[\s\S]*Not a good match/i.test(set2[2]), 'swipe left → set 2: main ingredient with a weaker match (Cottage Pie) after the good ones', set2.map(flat).join(' | '));
+check(/Chana Masala[\s\S]*🛒 Buy Chickpeas[\s\S]*Have 3 of 5/i.test(set2[3]) && !/Not a good match/.test(set2[3]), 'then the rest at 60%+ last (Chana Masala, "🛒 Buy Chickpeas"; Emergency chickpeas not used)', flat(set2[3] ?? ''));
+check(/That's all the recipes for what you have/.test(await page.locator('.page').innerText()), 'last set says that\'s all the recipes');
+await shot('2b-set2');
+await swipe(-120); await page.waitForTimeout(200);
+check(/Set 2 of 2/.test(await page.locator('.sets').innerText()), 'swipe past the last set: stays (bounces)');
+await swipe(120);
+await page.waitForSelector('.sets:has-text("Set 1 of 2")');
+check(/Beef Lasagne/.test(await page.locator('.pick').first().innerText()), 'swipe right → back to set 1, same recipes');
+await page.locator('#pk-next').click(); await page.waitForSelector('.sets:has-text("Set 2 of 2")');
 await page.locator('#pk-prev').click(); await page.waitForSelector('.sets:has-text("Set 1 of 2")');
-check(/Beef Lasagne/.test(await page.locator('.pick').first().innerText()), 'back to set 1: the old picks are still there');
+pass('arrows still work');
 
 // ---------- 6. Item page: Type picked automatically, change it, your own type, remembered ----------
 await page.locator('[data-tab=items]').click(); await page.waitForSelector('#picks-open');
@@ -370,6 +388,16 @@ await page.locator('#ai-last').click();
 await page.waitForFunction(() => /Something went wrong/.test(document.querySelector('.sheet.neon')?.textContent ?? ''), null, { timeout: 10000 });
 check(aiPrompts.length === callsNow + 2, 'garbage answer: retried once quietly', String(aiPrompts.length - callsNow));
 check(/1 of 3 left today/.test(await page.locator(`${aiSheet} .ai-left`).innerText()) && /didn't use a try/.test(await page.locator(aiSheet).innerText()), 'failed AI run says "Something went wrong" and does not use the tap');
+// Free AI limit reached: clear message, no retry, the tap is not used.
+aiMode = 'limit';
+const callsLimit = aiPrompts.length;
+await page.locator('#ai-more').click();
+await page.locator('#ai-last').click();
+await page.waitForFunction(() => /free AI limit is used up/.test(document.querySelector('.sheet.neon')?.textContent ?? ''), null, { timeout: 10000 });
+const limitText = await page.locator(aiSheet).innerText();
+check(/Your free AI limit is used up for now\. It resets around \d{1,2}:\d{2}\s?[ap]m\. Your saved recipes still work/i.test(limitText) && /didn't use a try/.test(limitText), 'AI limit reached: "free AI limit is used up… resets around 7:00 pm", no try used', limitText.slice(0, 300));
+check(aiPrompts.length === callsLimit + 1, 'AI limit reached: no pointless retry', String(aiPrompts.length - callsLimit));
+await shot('7-ai-limit');
 // A full 6: Make more stays available (until the day's tries run out).
 aiMode = 'six';
 await page.locator('#ai-more').click();
@@ -377,6 +405,17 @@ await page.locator('#ai-last').click();
 await page.waitForFunction(() => document.querySelectorAll('.sheet.neon .ai-card').length >= 8, null, { timeout: 10000 });
 check(!/Only \d good idea/.test(await page.locator(aiSheet).innerText()) && /No more today/.test(await page.locator('#ai-more').innerText()), '4 back: no "only" note; Make more stops only because the tries are used up');
 await closeAi();
+// Unknown item: no AI while typing the name; AI asked once, after saving.
+await page.locator('[data-tab=items]').click();
+const callsType = aiPrompts.length;
+await newItem('Mystery Sauce XYZ');
+await page.locator('#e-name').fill('Mystery Sauce XYZW'); await page.locator('#e-name').press('Tab'); await page.waitForTimeout(150);
+check(aiPrompts.length === callsType && /AI will pick a type after you save/.test(await page.locator('#e-type-note').innerText()), 'typing an unknown name makes no AI calls');
+await saveNoExpiry();
+await page.waitForFunction(n => window.__aiCalls === undefined, null).catch(() => {});
+await page.waitForTimeout(300);
+check(aiPrompts.length === callsType + 1, 'one AI request after saving the unknown item', String(aiPrompts.length - callsType));
+await page.locator('[data-tab=picks]').click();
 // Testing helper: reset today's tries.
 await page.locator('header [data-settings]').click();
 await page.locator('#s-ai-reset').click();

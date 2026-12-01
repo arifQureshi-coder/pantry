@@ -139,7 +139,7 @@ const legumes = [P('lentil', false, 'Lentils'), P('chickpea', false, 'Chickpeas'
 const chilli = scoreMeal(byName('Vegetarian Chilli'), legumes)!;
 check(!!chilli.hits['kidney bean'] && chilli.heroOk, 'veg chilli: kidney beans count as in stock (the main ingredient)', JSON.stringify(chilli.hits));
 const legCards = pickCards(meals, [...legumes, P('bell pepper'), P('chilli powder')]).map(c => `${c.region}:${c.meal.name}:${c.tier}`);
-eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'italian:Beef Lasagne:2', 'desi:Rajma Chawal:1'],
+eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'desi:Rajma Chawal:1', 'desi:Dal:1'],
   'legumes in stock: chilli and chana masala (✓ main) first; lasagne without mince only because it is 60%; chicken wings (50%, no chicken) hidden');
 
 // Rules: with the main ingredient a recipe always shows (under 60% = "not a good match"); without it only at 60%+.
@@ -170,12 +170,28 @@ eq(pickCards(meals, []), [], 'cards: empty pantry, no cards');
 // Sets: up to 4 cards, each cuisine's best first, then filled from any cuisine; no empty or repeated sets.
 const all = allPicks(meals, pantry);
 check(all.length > PER_SET && pickCards(meals, pantry, 0).length === PER_SET, 'a set has 4 cards when there are enough recipes', String(all.length));
-check(new Set(pickCards(meals, pantry, 0).map(c => c.region)).size === Math.min(4, new Set(all.map(c => c.region)).size), 'set 1 has one recipe per cuisine first');
+// Order: main + good, then main + weaker, then the rest (60%+). Cuisines take turns inside each group.
+const grp = (c: { heroOk: boolean; ratio: number }) => c.heroOk ? (c.ratio >= 0.6 ? 1 : 2) : 3;
+check(all.every((c, k) => k === 0 || grp(all[k - 1]) <= grp(c)), 'order: main+good, then main+weaker, then the rest', all.map(c => `${c.meal.name}:${grp(c)}`).join(', '));
+const g1 = all.filter(c => grp(c) === 1);
+const firstRound = g1.slice(0, new Set(g1.map(c => c.region)).size);
+check(new Set(firstRound.map(c => c.region)).size === firstRound.length, 'inside a group, each cuisine gets a turn before any repeats');
+const legAll = allPicks(meals, [...legumes, P('bell pepper'), P('chilli powder')]);
+check(legAll.findIndex(c => c.meal.name === 'Beef Lasagne') > legAll.findIndex(c => c.meal.name === 'Dal'), 'without the main ingredient (lasagne, 60%) comes after all main-ingredient recipes');
 eq(setCount(all), Math.ceil(all.length / PER_SET), 'number of sets = recipes ÷ 4 (no repeats)');
 eq(setCount(all, 2), 2, 'sets capped at the daily limit');
 const onlyMed = allPicks(meals, [P('minced beef'), P('spaghetti'), P('onion')]);
 check(onlyMed.every(c => ['italian', 'aussie', 'mexam'].includes(c.region)) && pickCards(meals, [P('minced beef'), P('spaghetti'), P('onion')], 0).length === Math.min(4, onlyMed.length), 'one or two cuisines: the set is still filled from them', onlyMed.map(c => c.meal.name).join(','));
 eq(pickCards(meals, pantry, 99), [], 'past the last set: nothing (no repeats)');
+// Daily rotation: same day = same order; another day = a different order after the best ones; best ones stay first.
+const many: Meal[] = Array.from({ length: 12 }, (_, k) => parseMeal(raw(`r${k}`, `Rotini ${k}`, 'Italian', ['Spaghetti', 'Garlic', 'Onion', `Herb ${k}`], 'Pasta'))!);
+const pp = [P('spaghetti'), P('garlic'), P('onion')];
+const d1 = allPicks(many, pp, undefined, [], [], '2026-12-01').map(c => c.meal.name);
+const d1b = allPicks(many, pp, undefined, [], [], '2026-12-01').map(c => c.meal.name);
+const d2 = allPicks(many, pp, undefined, [], [], '2026-12-02').map(c => c.meal.name);
+check(JSON.stringify(d1) === JSON.stringify(d1b), 'same day: same order (going back and forth is stable)');
+check(JSON.stringify(d1) !== JSON.stringify(d2) && d1[0] === d2[0], 'new day: a different order, but the best recipe still leads', `${d1.slice(0, 4)} | ${d2.slice(0, 4)}`);
+check(d1.length === 12 && setCount(allPicks(many, pp)) === 3, 'no daily cap: all 12 matching recipes, in 3 sets of 4');
 // Cuisine choice: only the chosen groups (none = all).
 eq([...new Set(allPicks(meals, pantry, undefined, [], ['italian']).map(c => c.region))], ['italian'], 'cuisine Italian: only Italian recipes');
 check(allPicks(meals, pantry, undefined, [], ['italian', 'chinese']).every(c => c.region === 'italian' || c.region === 'chinese') && allPicks(meals, pantry, undefined, [], ['italian', 'chinese']).some(c => c.region === 'chinese'), 'two cuisines: both, nothing else');

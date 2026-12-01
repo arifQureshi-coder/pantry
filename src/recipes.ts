@@ -156,23 +156,40 @@ export function rankRegion(meals: Meal[], pantry: PantryIng[], region: Region, c
 }
 
 export const PER_SET = 4;
+/** A stable number from text: used to rotate the order once a day. */
+function hash(t: string) { let h = 2166136261; for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
 /**
- * Every recipe worth showing, in the order sets are filled: round 1 takes each cuisine's best (for variety),
- * round 2 each cuisine's next best, and so on. Within a round, main-ingredient recipes and good matches lead.
+ * Every recipe worth showing, in order:
+ *   1. main ingredient in the pantry + good match (60%+)
+ *   2. main ingredient in the pantry, weaker match
+ *   3. the rest with at least 60% of their ingredients
+ * Within each group the cuisines take turns for variety. Each cuisine's best recipe leads its group; after that the
+ * order rotates every day (day = any text, e.g. "2026-12-01"), so a new day shows different recipes first.
  */
-export function allPicks(meals: Meal[], pantry: PantryIng[], chip?: string, diets: string[] = [], cuisines: string[] = []): Scored[] {
+export function allPicks(meals: Meal[], pantry: PantryIng[], chip?: string, diets: string[] = [], cuisines: string[] = [], day = ''): Scored[] {
   // Chosen cuisines only (none chosen = all).
   const lists = REGIONS.filter(r => !cuisines.length || cuisines.includes(r.id)).map(r => rankRegion(meals, pantry, r.id, chip, diets));
+  const groups: ((s: Scored) => boolean)[] = [s => s.heroOk && s.ratio >= GOOD_MATCH, s => s.heroOk && s.ratio < GOOD_MATCH, s => !s.heroOk];
+  const quality = (a: Scored, b: Scored) => b.rescue.length - a.rescue.length || b.ratio - a.ratio || b.have - a.have || a.meal.name.localeCompare(b.meal.name);
   const out: Scored[] = [];
-  const rank = (a: Scored, b: Scored) => Number(b.heroOk) - Number(a.heroOk) || Number(b.ratio >= GOOD_MATCH) - Number(a.ratio >= GOOD_MATCH) || b.rescue.length - a.rescue.length || b.ratio - a.ratio;
-  for (let round = 0; lists.some(l => l.length > round); round++) out.push(...lists.map(l => l[round]).filter((x): x is Scored => !!x).sort(rank));
+  for (const inGroup of groups) {
+    const per = lists.map(l => {
+      const g = l.filter(inGroup).sort(quality);
+      // Best first (and anything using expiring food); the rest rotate daily.
+      const lead = g.filter((s, k) => k === 0 || s.rescue.length > 0);
+      const rest = g.filter(s => !lead.includes(s)).sort((a, b) => hash(day + a.meal.id) - hash(day + b.meal.id));
+      return [...lead, ...rest];
+    });
+    for (let round = 0; per.some(l => l.length > round); round++) out.push(...per.map(l => l[round]).filter((x): x is Scored => !!x).sort(quality));
+  }
   return out;
 }
 /** How many sets the recipes fill (each up to PER_SET cards), capped at max. */
 export const setCount = (picks: Scored[], max = Infinity) => Math.max(1, Math.min(max, Math.ceil(picks.length / PER_SET)));
 /** The cards for one set (offset = which set). */
-export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string, diets: string[] = [], cuisines: string[] = []): Scored[] {
-  const all = allPicks(meals, pantry, chip, diets, cuisines);
+export function pickCards(meals: Meal[], pantry: PantryIng[], offset = 0, chip?: string, diets: string[] = [], cuisines: string[] = [], day = ''): Scored[] {
+  const all = allPicks(meals, pantry, chip, diets, cuisines, day);
   return all.slice(offset * PER_SET, offset * PER_SET + PER_SET);
 }
 

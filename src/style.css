@@ -395,3 +395,14 @@ button.card:active { background: var(--surface-2); }
 .cuisine-chips .chip { flex: none; white-space: nowrap; }
 .cuisine-chips .chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .cuisine-chips > span { flex: none; }
+.book-count { font-weight: 500; font-size: 13px; margin-left: 4px; }
+.set-label { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; flex: 1; }
+.sets { justify-content: center; }
+.dots { display: inline-flex; gap: 5px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--border); display: block; }
+.dots i.on { background: var(--accent); width: 16px; border-radius: 3px; }
+#pk-grid { touch-action: pan-y; }
+.bounce-l { animation: bounce-l .3s ease; } .bounce-r { animation: bounce-r .3s ease; }
+@keyframes bounce-l { 40% { transform: translateX(-14px); } }
+@keyframes bounce-r { 40% { transform: translateX(14px); } }
+@media (prefers-reduced-motion: reduce) { .bounce-l, .bounce-r { animation: none; } }
