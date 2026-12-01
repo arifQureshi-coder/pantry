@@ -64,6 +64,7 @@ await ctx.route(/themealdb\.com\/images\//, route => route.fulfill({ status: 200
 
 // ---------- fake Gemini (AI Chef) ----------
 const aiPrompts = [];
+let aiMode = 'ok';
 const AI_MEALS = { meals: [
   { name: 'Keema Matar', cuisine: 'Pakistani', emoji: '🍛', minutes: 35, main: 'lamb mince', ingredients: [{ name: 'lamb mince', qty: '500g' }, { name: 'peas', qty: '1 cup' }, { name: 'onion', qty: '1' }, { name: 'tomatoes', qty: '2' }, { name: 'garam masala', qty: '1 tsp' }, { name: 'salt', qty: '' }], swaps: ['No garam masala? Use curry powder'], steps: ['Fry onion', 'Add mince and brown', 'Add tomatoes, peas and spices', 'Simmer 15 minutes'] },
   { name: 'Spaghetti Bolognese', cuisine: 'Italian', emoji: '🍝', minutes: 40, main: 'beef mince', ingredients: [{ name: 'beef mince', qty: '500g' }, { name: 'spaghetti', qty: '400g' }, { name: 'tomatoes', qty: '400g' }, { name: 'garlic', qty: '2 cloves' }], swaps: [], steps: ['Brown mince', 'Add sauce', 'Serve with pasta'] },
@@ -72,7 +73,10 @@ const AI_MEALS = { meals: [
 await ctx.route(/generativelanguage\.googleapis\.com/, route => {
   const body = JSON.parse(route.request().postData() || '{}');
   aiPrompts.push(body.contents?.[0]?.parts?.[0]?.text ?? '');
-  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(AI_MEALS) }] } }] }) });
+  // aiMode: 'ok' = clean JSON; 'broken' = a stray character between meals (the real bug); 'garbage' = nothing usable.
+  const text = aiMode === 'garbage' ? 'Sorry 而 I cannot' : aiMode === 'broken'
+    ? '{"meals":[' + JSON.stringify(AI_MEALS.meals[0]) + ',而' + JSON.stringify(AI_MEALS.meals[1]) + ']}' : JSON.stringify(AI_MEALS);
+  return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }) });
 });
 
 // ---------- helpers ----------
@@ -187,7 +191,9 @@ const flat = c => c.replace(/\n/g, ' ');
 check(cards.length === 4, 'one card per cuisine', cards.map(flat).join(' | '));
 check(/Beef Lasagne[\s\S]*✓ Main: Beef mince[\s\S]*Have 5 of 5[\s\S]*Uses 1 expiring/i.test(cards[0]), 'first: Beef Lasagne, "✓ Main: Beef mince", Have 5 of 5 (Pasta covers lasagne sheets), rescue badge', flat(cards[0]));
 check(/Egg Fried Rice[\s\S]*✓ Main: Eggs[\s\S]*Have 4 of 5/i.test(cards[1]), 'then Egg Fried Rice with ✓ Main: Eggs', flat(cards[1]));
-check(/Chana Masala[\s\S]*🛒 Buy Chickpeas[\s\S]*Not a good match/i.test(cards[3]), 'meals without the main ingredient last; Emergency chickpeas not used from Regular ("🛒 Buy Chickpeas")', flat(cards[3]));
+check(/Cottage Pie[\s\S]*✓ Main: Beef mince[\s\S]*Have 2 of 6[\s\S]*Not a good match/i.test(cards[2]), 'main ingredient in stock: shown even at 2 of 6, marked ✓ Main and "Not a good match"', flat(cards[2]));
+check(/Chana Masala[\s\S]*🛒 Buy Chickpeas[\s\S]*Have 3 of 5/i.test(cards[3]) && !/Not a good match/.test(cards[3]), 'without the main ingredient only at 60%+, last ("🛒 Buy Chickpeas"); Emergency chickpeas not used', flat(cards[3]));
+check(!cards.some(c => /Karahi/.test(c)), 'without the main ingredient under 60% (karahi, 2 of 7): hidden');
 await shot('2-picks');
 await page.locator('#pk-col').selectOption('all');
 await page.waitForSelector('.pick:has-text("✓ Main: Chickpeas")');
@@ -276,17 +282,17 @@ for (const set of ['Set 1', 'Set 2']) {
 check(!seen.includes('Beef Ragu'), 'Halal: Beef Ragu (red wine) is not shown', seen.join(', '));
 
 // ---------- 8. AI Chef ----------
+check(/3 of 3 left today · shared across all collections/.test(await page.locator('.ai-left').innerText()), 'shows the taps are shared across collections');
 await page.locator('#ai-go').click();
 await page.waitForSelector('.ai-card');
-const aiCards = await page.locator('.ai-card').allInnerTexts();
+let aiCards = await page.locator('.ai-card').allInnerTexts();
 check(aiCards.length === 2, 'AI Chef: 2 meals (the pork one is dropped by the Halal filter)', aiCards.map(flat).join(' | '));
 check(/Keema Matar[\s\S]*✓ Main: lamb mince[\s\S]*Buy: onion \+ garam masala/i.test(aiCards[0]), 'AI card: main ingredient ✓, what to buy; meals built on what you have come first', flat(aiCards[0]));
 check(/Spaghetti Bolognese[\s\S]*🛒 Buy beef mince/i.test(aiCards[1]), 'AI card: the app checks the pantry itself (beef mince not in stock → buy)', flat(aiCards[1]));
-check(await page.locator('.ai-card').first().locator('.ai-illu').count() === 1, 'AI meal with no recipe-book photo gets an illustrated card');
-check(await page.locator('.ai-card', { hasText: 'Spaghetti Bolognese' }).locator('img').getAttribute('src') === 'https://www.themealdb.com/images/media/meals/101.jpg', 'AI meal matching a recipe-book dish uses its photo');
-check(/2 left today/.test(await page.locator('#ai-go').innerText()), 'AI Chef: 2 left today');
+check(await page.locator('.ai-card .ai-illu').count() === 2 && await page.locator('.ai-card img').count() === 0, 'AI meals use emoji cards, no photos');
+check(/2 of 3 left today/.test(await page.locator('.ai-left').innerText()), 'AI Chef: 2 of 3 left today');
 const sent = aiPrompts[0] ?? '';
-check(/Lamb mince \(use soon\)/.test(sent) && /Must be: Halal/.test(sent) && !/Chickpeas/.test(sent) && !/WW|7\.5|\$/.test(sent), 'AI gets Types from Regular only (no product names, prices or emergency stock), expiring first, diet', sent.slice(0, 200));
+check(/Lamb mince \(use soon\)/.test(sent) && /Must be: Halal/.test(sent) && !/Chickpeas/.test(sent) && !/WW|7\.5|\$/.test(sent) && /Suggest \d different/.test(sent), 'AI gets Types from Regular only (no product names, prices or emergency stock), expiring first, diet, a meal count', sent.slice(0, 200));
 await page.locator('.ai-card').first().scrollIntoViewIfNeeded(); await shot('3-ai-chef');
 await page.locator('.ai-card', { hasText: 'Keema' }).click();
 await page.waitForSelector('#ai-add');
@@ -294,9 +300,49 @@ check(/Swaps[\s\S]*curry powder/.test(await page.locator('.sheet-wrap.open').inn
 await page.locator('#ai-add').click(); await closed();
 m = await readDb();
 check(m.shopping.some(s => s.name === 'garam masala'), 'AI recipe: missing item added to the shopping list');
+
+// Changing collection: back to the button for that collection; Regular's meals come back for free.
+await page.locator('#pk-col').selectOption('col-emerg');
+await page.waitForSelector('#ai-go');
+check(await page.locator('.ai-card').count() === 0 && /Not enough ingredients in Emergency/.test(await page.locator('#ai-go').innerText()) && await page.locator('#ai-go').isDisabled(), 'other collection: AI meals hidden; Emergency (2 types) says not enough ingredients, no tap used');
+await page.locator('#pk-col').selectOption('regular');
+await page.waitForSelector('.ai-card');
+check(await page.locator('.ai-card').count() === 2 && aiPrompts.length === 1, 'back to Regular: its saved meals show again, no new AI call');
+
+// Broken AI text: readable meals are kept; nothing breaks.
+aiMode = 'broken';
+await page.locator('#ai-go').click();
+await page.waitForSelector('.sets.ai-sets:has-text("AI set 2 of 2")');
+check(/Keema Matar/.test(await page.locator('.ai-card').first().innerText()) && await page.locator('.oops').count() === 0, 'broken AI answer (stray 而): meals salvaged, no error');
+check(/1 of 3 left today/.test(await page.locator('.ai-left').innerText()), '1 of 3 left');
+
+// Garbage answer: one quiet retry, then a friendly message; the tap is not used.
+aiMode = 'garbage';
+const callsNow = aiPrompts.length;
+await page.locator('#ai-go').click();
+await page.waitForSelector('.ai-sheet, .sheet-wrap.open #ai-last');
+check(/last AI try today[\s\S]*Regular/i.test(await page.locator('.sheet-wrap.open').innerText()), 'last tap: "This is your last AI try today. Use it for Regular?"');
+await shot('5-last-try');
+await page.locator('.sheet-wrap.open [data-close]').first().click(); await closed();
+check(aiPrompts.length === callsNow, '"Not now": no AI call made');
+await page.locator('#ai-go').click();
+await page.locator('#ai-last').click(); await closed();
+await page.waitForFunction(() => /Something went wrong/.test(document.querySelector('.page')?.textContent ?? ''), null, { timeout: 10000 });
+check(aiPrompts.length === callsNow + 2, 'garbage answer: retried once quietly', String(aiPrompts.length - callsNow));
+check(/1 of 3 left today/.test(await page.locator('.ai-left').innerText()) && /didn't use a try/.test(await page.locator('.page').innerText()), 'failed AI run says "Something went wrong" and does not use the tap');
+aiMode = 'ok';
 await page.reload({ waitUntil: 'networkidle' });
 await page.locator('[data-tab=picks]').click(); await page.waitForSelector('.ai-card');
-check(aiPrompts.length === 1 && (await page.locator('.ai-card').count()) === 2, 'AI meals kept after reopening, no new AI call');
+check((await page.locator('.ai-card').count()) === 2 && /AI set 2 of 2/.test(await page.locator('.ai-sets').innerText()), 'AI meals kept after reopening');
+
+// Any unexpected error anywhere: friendly pop-up, app keeps working.
+await page.evaluate(() => setTimeout(() => { throw new Error('test boom'); }));
+await page.waitForSelector('.oops');
+check(/Something went wrong\.[\s\S]*Please try again/.test(await page.locator('.oops').innerText()), 'unexpected error: "Something went wrong. Please try again." pop-up');
+await shot('6-oops');
+await page.locator('#oops-ok').click();
+check(await page.locator('.oops').count() === 0 && await page.locator('[data-tab=items]').isEnabled(), 'pop-up closes and the app keeps working');
+errors.splice(0, errors.length, ...errors.filter(e => !/test boom/.test(e)));
 
 // ---------- 9. Offline recipe book, receipt tip, empty pantry ----------
 apiUp = false;

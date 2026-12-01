@@ -207,10 +207,14 @@ export async function getCustomTypes(): Promise<FoodType[]> {
 }
 export async function saveCustomTypes(list: FoodType[]) { await put('kv', { key: 'customTypes', value: list.map(({ kw, ...t }) => (void kw, t)) }); }
 
-/** AI Chef: today's AI meal sets, kept so reopening costs nothing and works offline. */
-export interface AiDay { date: string; uses: number; sets: import('./aichef').AiMeal[][]; view: number; }
+/** AI Chef: today's taps (shared across collections) and each collection's saved meals, so reopening costs nothing and works offline. */
+export interface AiCol { sets: import('./aichef').AiMeal[][]; view: number; low?: boolean; }
+export interface AiDay { date: string; uses: number; byCol: Record<string, AiCol>; }
 export async function getAiDay(today: string): Promise<AiDay> {
-  const row = await get<{ key: string; value: AiDay }>('kv', 'aiChef');
-  return row?.value?.date === today ? row.value : { date: today, uses: 0, sets: row?.value?.sets?.length ? [row.value.sets[row.value.sets.length - 1]] : [], view: 0 };
+  const row = await get<{ key: string; value: any }>('kv', 'aiChef');
+  const v = row?.value;
+  // Older saves kept one list of sets (always Regular): move them under Regular.
+  const byCol: Record<string, AiCol> = v?.byCol ?? (Array.isArray(v?.sets) && v.sets.length ? { [REGULAR_ID]: { sets: v.sets, view: Math.min(v.view ?? 0, v.sets.length - 1) } } : {});
+  return v?.date === today ? { date: today, uses: v.uses ?? 0, byCol } : { date: today, uses: 0, byCol };
 }
 export async function saveAiDay(d: AiDay) { await put('kv', { key: 'aiChef', value: d }); }

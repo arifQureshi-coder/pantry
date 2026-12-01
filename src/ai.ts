@@ -22,12 +22,23 @@ export async function fileToJpeg(file: Blob, maxSide = 1600, quality = 0.85): Pr
   return c.toDataURL('image/jpeg', quality);
 }
 
+/** Small fixes for almost-JSON: control characters, trailing commas. */
+export function repairJSON(t: string) {
+  return t.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ').replace(/,\s*([}\]])/g, '$1');
+}
+/**
+ * The AI's answer as JSON. Never trusts it to be clean: strips fences, cuts to the outer braces, repairs small
+ * mistakes. If it still can't be read, the error carries the raw text so callers can salvage what's usable.
+ */
 function parseJSON(text: string) {
   const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
-  try { return JSON.parse(t); } catch {
-    const m = t.match(/[\[{][\s\S]*[\]}]/); if (m) return JSON.parse(m[0]);
-    throw new Error('AI returned something that was not JSON');
+  const tries = [t, t.match(/[\[{][\s\S]*[\]}]/)?.[0] ?? ''];
+  for (const x of [...tries, ...tries.map(repairJSON)]) {
+    if (!x) continue;
+    try { return JSON.parse(x); } catch { /* next */ }
   }
+  const e = new Error('AI returned something that was not JSON') as Error & { raw: string };
+  e.raw = text; throw e;
 }
 
 function httpError(msg: string, status: number) {

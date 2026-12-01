@@ -1,6 +1,6 @@
 import { guessType, typeIngredients, typeById, FOOD_TYPES } from '../src/foodtypes.ts';
 import { dietOk } from '../src/diets.ts';
-import { parseChef, chefPrompt, photoFor } from '../src/aichef.ts';
+import { parseChef, chefPrompt, salvageMeals, mealCount, lowPantry } from '../src/aichef.ts';
 import { cleanName, mapIngredient, mapIngredients, related, isBasic, fixKey, INGREDIENT_NAMES } from '../src/ingredients.ts';
 import { parseMeal, scoreMeal, rankRegion, pickCards, cookWith, regionOf, splitSteps, fetchAllMeals, neededIngredients, heroKind, isMain, type Meal, type PantryIng } from '../src/recipes.ts';
 
@@ -135,8 +135,16 @@ const legumes = [P('lentil', false, 'Lentils'), P('chickpea', false, 'Chickpeas'
 const chilli = scoreMeal(byName('Vegetarian Chilli'), legumes)!;
 check(!!chilli.hits['kidney bean'] && chilli.heroOk, 'veg chilli: kidney beans count as in stock (the main ingredient)', JSON.stringify(chilli.hits));
 const legCards = pickCards(meals, [...legumes, P('bell pepper'), P('chilli powder')]).map(c => `${c.region}:${c.meal.name}:${c.tier}`);
-eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'med:Beef Lasagne:3', 'asian:Honey Lemon Chicken Wings:3'],
-  'legumes in stock: chilli and chana masala (main ingredient in stock) come first; wings and lasagne only as "not a good match"');
+eq(legCards, ['aussie:Vegetarian Chilli:1', 'desi:Chana Masala:1', 'med:Beef Lasagne:2'],
+  'legumes in stock: chilli and chana masala (✓ main) first; lasagne without mince only because it is 60%; chicken wings (50%, no chicken) hidden');
+
+// Rules: with the main ingredient a recipe always shows (under 60% = "not a good match"); without it only at 60%+.
+const lowMain = scoreMeal(byName('Chicken Karahi'), [P('chicken'), P('garlic')])!;
+eq([lowMain.heroOk, lowMain.tier], [true, 3], 'main ingredient in stock, 2 of 7: shown as "not a good match"');
+check(rankRegion(meals, [P('chicken'), P('garlic')], 'desi').some(s => s.meal.name === 'Chicken Karahi'), 'so it appears in the cuisine list');
+check(!rankRegion(meals, [P('tomato'), P('garlic'), P('ginger')], 'desi').some(s => s.meal.name === 'Chicken Karahi'), 'without chicken at 3 of 7 (43%) it is hidden');
+eq(scoreMeal(byName('Chicken Karahi'), [P('tomato'), P('garlic'), P('ginger'), P('green chilli'), P('yoghurt')])!.tier, 2, 'without chicken at 5 of 7 (71%) it shows as "buy chicken"');
+eq(rankRegion(meals, [P('chicken'), P('garlic'), P('tomato'), P('ginger'), P('green chilli'), P('yoghurt'), P('red lentil'), P('onion')], 'desi').map(s => s.meal.name)[0], 'Chicken Karahi', 'main-ingredient recipes come first');
 const desi = rankRegion(meals, legumes, 'desi').map(s => s.meal.name);
 check(desi[0] === 'Chana Masala' && !desi.some(n => /Karahi/.test(n)), 'Indian / Pakistani: built around chickpeas; karahi (needs chicken, 2 of 7) not shown', desi.join(', '));
 
@@ -196,11 +204,22 @@ const aiAnswer = { meals: [
   { name: 'Pork Stew', cuisine: 'British', emoji: '🍲', minutes: 60, main: 'pork', ingredients: [{ name: 'pork', qty: '1kg' }, { name: 'onion', qty: '1' }], steps: ['Cook'] },
   { name: 'Broken', ingredients: [] },
 ] };
-const parsed = parseChef(aiAnswer, chefPantry, { diets: ['halal'], book: meals });
+const parsed = parseChef(aiAnswer, chefPantry, { diets: ['halal'] });
 eq(parsed.map(m => m.name), ['Chana Masala'], 'AI answer: diet-breaking (pork) and broken meals are dropped');
 eq([parsed[0].mainHave, parsed[0].buy], [true, ['coriander']], 'AI answer: "have" worked out from the pantry, not trusted from AI; basics not to buy');
-eq(parsed[0].thumb, 'https://www.themealdb.com/images/media/meals/12.jpg', 'AI meal gets the recipe-book photo of the same dish');
-eq(photoFor('Spicy Moon Stew', meals), undefined, 'no matching photo: illustrated card instead');
+check(!('thumb' in parsed[0]), 'AI meals have no photo (emoji card)');
+eq([mealCount(3), mealCount(6), mealCount(10), mealCount(18), mealCount(40)], [3, 3, 5, 9, 9], 'meals per tap: 3 for a low pantry, up to 9 for a full one');
+check(lowPantry(5) && !lowPantry(12), 'low pantry gets the "not enough ingredients for more" note');
+check(/Suggest 6 different/.test(chefPrompt(chefPantry, { count: 6 })) && /return fewer/.test(chefPrompt(chefPantry, { count: 6 })), 'prompt asks for the right number, fewer if not enough');
+// The real error: a stray character outside the JSON strings. Readable meals are kept; the app doesn't break.
+const broken = '{"meals":[' + JSON.stringify(aiAnswer.meals[0]) + ',而' + JSON.stringify(aiAnswer.meals[1]) + ']}';
+let threw = false; try { JSON.parse(broken); } catch { threw = true; }
+check(threw, 'test setup: the broken answer is not valid JSON');
+eq(salvageMeals(broken).meals.map((m: any) => m.name), ['Chana Masala', 'Pork Stew'], 'broken AI answer: whole meals are salvaged');
+eq(parseChef(salvageMeals(broken), chefPantry, { diets: ['halal'] }).map(m => m.name), ['Chana Masala'], 'salvaged meals still pass the checks (pork dropped for halal)');
+eq(salvageMeals('nonsense 而 {').meals, [], 'garbage answer: nothing salvaged, no crash');
+eq(parseChef('not an object', chefPantry), [], 'odd answer shape: no meals, no crash');
+eq(parseChef({ meals: [{ name: 'X', ingredients: 'oops', steps: 'go' }] }, chefPantry), [], 'odd meal fields: skipped, no crash');
 
 // ---------- loading recipes ----------
 const urls: string[] = [];

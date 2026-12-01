@@ -9,7 +9,7 @@ import { fixKey, canonical, isBasic } from './ingredients';
 import { pickCards, regionName, splitSteps, fetchAllMeals, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
 import { FOOD_TYPES, TYPE_SECTIONS, typeById, typeIngredients, guessType, type FoodType } from './foodtypes';
 import { DIETS } from './diets';
-import { chefPrompt, parseChef, AI_PER_DAY, type AiMeal, type ChefPantry } from './aichef';
+import { chefPrompt, parseChef, salvageMeals, mealCount, lowPantry, AI_PER_DAY, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
 import { ocrExpiry, ocrReceiptPhotos } from './ocr';
 import { parseReceiptParts, receiptTotalCheck, shouldFallbackToAi } from './receipt';
 // Camera/barcode code (~400 KB) is loaded only when first needed.
@@ -1020,7 +1020,7 @@ function picksView() {
   else if (!cookItems().length) body = `<div class="empty"><div class="empty-icon">🥕</div><h3>Nothing in ${esc(R.col === 'all' ? 'your pantry' : colOf(R.col).name)}</h3><p>Add groceries, or cook from another collection.</p></div>`;
   else if (!cards.length) body = '<div class="empty"><div class="empty-icon">🥕</div><h3>No ideas yet</h3><p>None of the recipes use what you have. Add a few more groceries, or check the Type on your items.</p></div>';
   else body = `<div class="picks-grid">${cards.map(pickCardHtml).join('')}</div>
-    <p class="muted center small">Meals with their main ingredient in your pantry come first. ⚠️ = shown only when a cuisine has nothing better.</p>`;
+    <p class="muted center small">✓ Main = you have the main ingredient; these come first, even when the match is weak (⚠️). Others show only when 60% or more of their ingredients match.</p>`;
   const nav = R.meals && cards.length ? `<div class="sets">
       <button class="icon-btn" id="pk-prev" aria-label="Previous set" ${R.day.offset > 0 ? '' : 'disabled'}>‹</button>
       <span>Set ${R.day.offset + 1} of ${sets}</span>
@@ -1038,7 +1038,7 @@ function picksView() {
 }
 function bindPicks() {
   $('#pk-retry')?.addEventListener('click', () => ensureRecipes(true));
-  $<HTMLSelectElement>('#pk-col')?.addEventListener('change', e => { R.col = (e.target as HTMLSelectElement).value; render(); });
+  $<HTMLSelectElement>('#pk-col')?.addEventListener('change', e => { R.col = (e.target as HTMLSelectElement).value; A.error = ''; render(); });
   const go = async (offset: number) => { R.day = { ...R.day, offset }; await db.savePicksDay(R.day); render(); };
   $('#pk-prev')?.addEventListener('click', () => { if (R.day.offset > 0) void go(R.day.offset - 1); });
   $('#pk-next')?.addEventListener('click', () => { if (R.day.offset < R.day.shuffles) void go(R.day.offset + 1); });
@@ -1080,57 +1080,95 @@ function openRecipe(c: Scored) {
 }
 
 // ---------- AI Chef: personalised meals (own AI key for now; paid feature at launch) ----------
-const A = { day: { date: '', uses: 0, sets: [], view: 0 } as db.AiDay, loading: false, error: '' };
+// 3 taps a day shared across collections; a tap only counts when it works. Each collection keeps its own meals.
+const A = { day: { date: '', uses: 0, byCol: {} } as db.AiDay, loading: false, error: '' };
 const CUISINE_COLOURS: [RegExp, string][] = [[/indian|pakistan|desi/i, '#f59e0b,#ef4444'], [/ital|greek|medit|spanish|french|turk|leban|middle/i, '#22c55e,#0ea5e9'], [/chin|japan|malay|thai|asia|korea|viet/i, '#ef4444,#ec4899'], [/aus|brit|irish|american/i, '#6366f1,#22c55e'], [/mexic/i, '#f97316,#84cc16']];
 const cuisineGradient = (c: string) => (CUISINE_COLOURS.find(([re]) => re.test(c))?.[1] ?? '#8b5cf6,#ec4899');
-function aiPhoto(m: AiMeal, big = false) {
-  return m.thumb ? `<img class="${big ? 'recipe-img' : 'ai-img'}" src="${esc(m.thumb)}" alt="" loading="lazy">`
-    : `<div class="${big ? 'recipe-img' : 'ai-img'} ai-illu" style="background:linear-gradient(135deg,${cuisineGradient(m.cuisine)})"><span>${esc(m.emoji)}</span></div>`;
+const aiEmoji = (m: AiMeal, big = false) => `<div class="${big ? 'recipe-img' : 'ai-img'} ai-illu" style="background:linear-gradient(135deg,${cuisineGradient(m.cuisine)})"><span>${esc(m.emoji)}</span></div>`;
+const aiCol = () => A.day.byCol[R.col];
+const colLabel = () => R.col === 'all' ? 'all collections' : colOf(R.col).name;
+/** What AI Chef may cook with in the chosen collection: one entry per Type used for recipes. */
+function chefPantry(): ChefPantry[] {
+  const seen = new Map<string, ChefPantry>();
+  for (const i of cookItems()) {
+    const t = typeOf(i); const ings = typeIngredients(t, S.customTypes);
+    if (!t || !ings.length) continue;
+    const prev = seen.get(t.id);
+    seen.set(t.id, { type: t.name, ings, expiring: (prev?.expiring ?? false) || freshness(i) === 'soon' });
+  }
+  return [...seen.values()];
 }
 function aiChefHtml() {
   const left = Math.max(0, AI_PER_DAY - A.day.uses);
-  const set = A.day.sets[A.day.view] ?? [];
+  const types = chefPantry().length;
+  const enough = types >= MIN_TYPES;
+  const c = aiCol();
+  const set = c?.sets[c.view] ?? [];
   const keyNote = hasKey(S.settings) ? '' : '<p class="muted small center">Uses your AI key: add a free Gemini key in ⚙️ Settings.</p>';
-  const cards = set.map(m => `<button class="ai-card" data-ai="${esc(m.id)}">${aiPhoto(m)}
+  const sub = A.loading ? 'Mixing what you have into something tasty'
+    : !enough ? `Not enough ingredients in ${esc(colLabel())} yet`
+    : `Personalised meals from your ${esc(colLabel())} groceries`;
+  const cards = set.map(m => `<button class="ai-card" data-ai="${esc(m.id)}">${aiEmoji(m)}
       <span class="ai-body"><span class="pick-region">✨ AI · ${esc(m.cuisine || 'Home style')} · ${m.minutes} min</span><b class="pick-name">${esc(m.name)}</b>
       ${m.mainHave ? `<span class="main-ok">✓ Main: ${esc(m.main)}</span>` : `<span class="shop-for">🛒 Buy ${esc(m.main)}</span>`}
       <span class="pick-have">Have ${m.ingredients.filter(i => i.have).length} of ${m.ingredients.length}${m.buy.length ? ` · Buy: ${esc(m.buy.slice(0, 3).join(' + '))}` : ''}</span>
       ${m.swaps[0] ? `<span class="muted small">🔁 ${esc(m.swaps[0])}</span>` : ''}</span></button>`).join('');
-  const nav = A.day.sets.length > 1 ? `<div class="sets ai-sets"><button class="icon-btn" id="ai-prev" ${A.day.view > 0 ? '' : 'disabled'} aria-label="Previous AI set">‹</button><span>AI set ${A.day.view + 1} of ${A.day.sets.length}</span><button class="icon-btn" id="ai-next" ${A.day.view < A.day.sets.length - 1 ? '' : 'disabled'} aria-label="Next AI set">›</button></div>` : '';
-  return `<button class="magic ${A.loading ? 'busy' : ''}" id="ai-go" ${A.loading || !left ? 'disabled' : ''}>
+  const nav = c && c.sets.length > 1 ? `<div class="sets ai-sets"><button class="icon-btn" id="ai-prev" ${c.view > 0 ? '' : 'disabled'} aria-label="Previous AI set">‹</button><span>AI set ${c.view + 1} of ${c.sets.length}</span><button class="icon-btn" id="ai-next" ${c.view < c.sets.length - 1 ? '' : 'disabled'} aria-label="Next AI set">›</button></div>` : '';
+  return `<button class="magic ${A.loading ? 'busy' : ''}" id="ai-go" ${A.loading || !left || !enough ? 'disabled' : ''}>
       <span class="magic-icon">${A.loading ? '🪄' : '✨🪄'}</span>
-      <span class="magic-text"><b>${A.loading ? 'Cooking up ideas…' : 'Make my recipes'}</b>
-      <small>${A.loading ? 'Mixing what you have into something tasty' : `Personalised meals from your ${esc(R.col === 'all' ? 'groceries' : colOf(R.col).name + ' groceries')} · ${left ? `${left} left today` : 'no more today'}`}</small></span></button>
+      <span class="magic-text"><b>${A.loading ? 'Cooking up ideas…' : set.length ? 'Make more recipes' : 'Make my recipes'}</b><small>${sub}</small></span></button>
+    <p class="muted small center ai-left">${left ? `${left} of ${AI_PER_DAY} left today` : 'No AI recipes left today'} · shared across all collections</p>
     ${keyNote}
     ${A.error ? `<p class="muted center">${esc(A.error)}</p>` : ''}
     ${nav}
-    ${cards ? `<div class="ai-list">${cards}</div>` : ''}`;
+    ${cards ? `<div class="ai-list">${cards}</div>` : ''}
+    ${c?.low && set.length ? '<p class="muted small center">Not enough ingredients for more ideas. Add a few groceries for more.</p>' : ''}`;
 }
 function bindAiChef() {
-  $('#ai-go')?.addEventListener('click', () => void makeAiRecipes());
-  $('#ai-prev')?.addEventListener('click', async () => { A.day.view = Math.max(0, A.day.view - 1); await db.saveAiDay(A.day); render(); });
-  $('#ai-next')?.addEventListener('click', async () => { A.day.view = Math.min(A.day.sets.length - 1, A.day.view + 1); await db.saveAiDay(A.day); render(); });
-  document.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const m = A.day.sets[A.day.view]?.find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
+  $('#ai-go')?.addEventListener('click', () => void startAiRecipes());
+  const view = async (d: number) => { const c = aiCol(); if (!c) return; c.view = Math.min(c.sets.length - 1, Math.max(0, c.view + d)); await db.saveAiDay(A.day); render(); };
+  $('#ai-prev')?.addEventListener('click', () => view(-1));
+  $('#ai-next')?.addEventListener('click', () => view(1));
+  document.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const c = aiCol(); const m = c?.sets[c.view]?.find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
 }
-async function makeAiRecipes() {
+/** On the last tap of the day, check first: "Use it for Regular?" */
+async function startAiRecipes() {
   if (A.loading) return;
   if (A.day.date !== todayISO()) A.day = await db.getAiDay(todayISO());
   if (A.day.uses >= AI_PER_DAY) return toast('No more AI recipes today');
   if (!hasKey(S.settings)) { toast('Add your AI key in Settings first'); S.tab = 'settings'; render(); return; }
-  const pantry: ChefPantry[] = cookItems().map(i => ({ i, t: typeOf(i) })).filter(x => x.t && typeIngredients(x.t, S.customTypes).length)
-    .map(({ i, t }) => ({ type: t!.name, ings: typeIngredients(t, S.customTypes), expiring: freshness(i) === 'soon' }));
-  if (!pantry.length) { A.error = 'Add a few groceries (with a Type) first.'; render(); return; }
+  if (chefPantry().length < MIN_TYPES) { A.error = `Not enough ingredients in ${colLabel()} yet. Add a few groceries first.`; render(); return; }
+  if (A.day.uses === AI_PER_DAY - 1) {
+    const s = sheet(`<p>This is your last AI try today. Use it for <b>${esc(colLabel())}</b>?</p>
+      <div class="sheet-foot"><button class="btn ghost" data-close>Not now</button><button class="btn primary" id="ai-last">Yes, make recipes</button></div>`, { title: 'Last AI try today' });
+    $('#ai-last', s.el).onclick = () => { s.close(); void makeAiRecipes(); };
+    return;
+  }
+  await makeAiRecipes();
+}
+async function makeAiRecipes() {
+  const col = R.col;
+  const pantry = chefPantry();
+  const count = mealCount(pantry.length);
   A.loading = true; A.error = ''; render();
+  const prev = A.day.byCol[col];
+  const ask = async () => {
+    const prompt = chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid: (prev?.sets ?? []).flat().map(m => m.name), count });
+    let j: any;
+    try { j = await askAI(S.settings, prompt, undefined, 0.5); }
+    catch (e: any) { if (e?.raw) j = salvageMeals(e.raw); else throw e; } // broken text: keep the recipes that can be read
+    return parseChef(j, pantry, { diets: diets(), max: count });
+  };
   try {
-    const avoid = A.day.sets.flat().map(m => m.name);
-    const j = await askAI(S.settings, chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid }), undefined, 0.9);
-    const meals = parseChef(j, pantry, { diets: diets(), book: R.meals ?? [] });
-    if (!meals.length) throw new Error("The AI didn't send usable recipes. Try again.");
-    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, sets: [...(A.day.date === todayISO() ? A.day.sets : []), meals], view: 0 };
-    A.day.view = A.day.sets.length - 1;
+    let meals: AiMeal[] = [];
+    // One quiet retry if nothing usable came back. A tap only counts when it works.
+    for (let attempt = 0; attempt < 2 && !meals.length; attempt++) { try { meals = await ask(); } catch (e) { if (attempt === 1) throw e; } }
+    if (!meals.length) throw new Error('no meals');
+    const sets = [...(prev?.sets ?? []), meals];
+    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, byCol: { ...A.day.byCol, [col]: { sets, view: sets.length - 1, low: lowPantry(pantry.length) } } };
     await db.saveAiDay(A.day);
-  } catch (e: any) {
-    A.error = !navigator.onLine ? "You're offline. AI recipes need the internet." : (e?.message || 'AI recipes failed. Try again.');
+  } catch {
+    A.error = !navigator.onLine ? "You're offline. AI recipes need the internet." : 'Something went wrong. Please try again. (This didn\'t use a try.)';
   } finally { A.loading = false; if (S.tab === 'picks') render(); }
 }
 function openAiRecipe(m: AiMeal) {
@@ -1138,7 +1176,7 @@ function openAiRecipe(m: AiMeal) {
     const basic = isBasic(i.name);
     return `<li class="${basic ? 'basic' : i.have ? 'have' : 'need'}"><span class="tick">${basic ? '·' : i.have ? '✓' : '○'}</span><span>${esc(i.name)}${i.qty ? ` <small class="muted">${esc(i.qty)}</small>` : ''}</span></li>`;
   }).join('');
-  const s = sheet(`${aiPhoto(m, true)}
+  const s = sheet(`${aiEmoji(m, true)}
     <p class="muted">✨ AI Chef · ${esc(m.cuisine)} · ${m.minutes} min · ${m.mainHave ? `✓ Main: ${esc(m.main)}` : `🛒 Buy ${esc(m.main)}`}</p>
     <h3>Ingredients</h3><ul class="plain recipe-ings">${rows}</ul>
     ${m.swaps.length ? `<h3>Swaps</h3><ul class="plain swaps">${m.swaps.map(x => `<li>🔁 ${esc(x)}</li>`).join('')}</ul>` : ''}
@@ -1940,6 +1978,22 @@ async function checkReminders(force = false) {
 }
 
 // ---------- boot ----------
+// ---------- Something went wrong ----------
+// Any unexpected error anywhere: a friendly pop-up instead of a broken screen or technical text. The app keeps going.
+const HARMLESS = /ResizeObserver loop|AbortError|NotAllowedError|The play\(\) request was interrupted|^Script error\.?$/i;
+let oopsShown = false;
+function showOops() {
+  if (oopsShown) return;
+  oopsShown = true;
+  const el = document.createElement('div');
+  el.className = 'oops'; el.setAttribute('role', 'alertdialog'); el.setAttribute('aria-label', 'Something went wrong');
+  el.innerHTML = '<div class="oops-box"><div class="oops-icon">😕</div><p><b>Something went wrong.</b><br>Please try again.</p><button class="btn primary" id="oops-ok">OK</button></div>';
+  document.body.appendChild(el);
+  el.querySelector('#oops-ok')!.addEventListener('click', () => { el.remove(); oopsShown = false; });
+}
+window.addEventListener('error', e => { if (!HARMLESS.test(String(e.message ?? ''))) showOops(); });
+window.addEventListener('unhandledrejection', e => { const r: any = e.reason; if (!HARMLESS.test(`${r?.name ?? ''} ${r?.message ?? r ?? ''}`)) showOops(); });
+
 (async () => {
   await load();
   const params = new URLSearchParams(location.search);

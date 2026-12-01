@@ -6,30 +6,34 @@
  */
 import { canonical, isBasic, relatedCanon } from './ingredients.ts';
 import { dietOk, DIETS } from './diets.ts';
-import type { Meal } from './recipes.ts';
 
-export const AI_PER_DAY = 3;
+export const AI_PER_DAY = 3; // taps a day, shared across all collections
+export const MIN_TYPES = 3;  // fewer ingredients than this: not enough to cook from
+
+/** How many meals to ask for: 3 for a low pantry, up to 9 for a full one. */
+export function mealCount(types: number) { return Math.max(3, Math.min(9, Math.floor(types / 2))); }
+/** A low pantry: only 3 ideas, with a note to add groceries. */
+export const lowPantry = (types: number) => types < 8;
 export interface AiIngredient { name: string; qty: string; have: boolean; }
 export interface AiMeal {
   id: string; name: string; cuisine: string; emoji: string; minutes: number;
   main: string; mainHave: boolean; ingredients: AiIngredient[]; buy: string[]; swaps: string[]; steps: string[];
-  thumb?: string; // a matching recipe-book photo, if there is one
 }
 export interface ChefPantry { type: string; ings: string[]; expiring: boolean; }
 
-export function chefPrompt(pantry: ChefPantry[], o: { diets?: string[]; people?: number; spice?: string; avoid?: string[] }) {
+export function chefPrompt(pantry: ChefPantry[], o: { diets?: string[]; people?: number; spice?: string; avoid?: string[]; count?: number }) {
   const have = pantry.map(p => `${p.type}${p.expiring ? ' (use soon)' : ''}`);
   const diets = (o.diets ?? []).map(d => DIETS.find(x => x.id === d)?.name ?? d);
   return `You are a home cook helping an Australian family decide what to cook today.
 Ingredients at home: ${[...new Set(have)].join(', ')}.
 Assume they also have salt, pepper, oil and water.
-Suggest 3 different complete main meals (not sides, snacks or desserts), each built around a main ingredient they HAVE (meat, fish, eggs, legumes, paneer or tofu if possible).
+Suggest ${o.count ?? 3} different complete main meals (not sides, snacks or desserts), each built around a main ingredient they HAVE (meat, fish, eggs, legumes, paneer or tofu if possible). If there isn't enough for that many good meals, return fewer.
 Use ingredients marked "use soon" first. Improvise with what they have; keep anything they must buy to 3 items or fewer per meal.
 Give simple swaps for anything missing where possible (e.g. "No cream? Use yoghurt").
 Serves ${o.people ?? 2}. Spice: ${o.spice ?? 'medium'}.${diets.length ? ` Must be: ${diets.join(', ')}. Never use ingredients that break these.` : ''}${o.avoid?.length ? ` Do not repeat: ${o.avoid.join(', ')}.` : ''}
 Vary the cuisines (e.g. Indian/Pakistani, Mediterranean, Asian, Aussie, Middle Eastern, Mexican).
 Return JSON only: {"meals":[{"name":string,"cuisine":string,"emoji":string,"minutes":number,"main":string,"ingredients":[{"name":string,"qty":string}],"swaps":[string],"steps":[string]}]}
-Keep steps short (5-8 steps). Ingredient names plain, e.g. "chickpeas", "onion".`;
+Keep steps short (5-8 steps). Ingredient names plain, e.g. "chickpeas", "onion". Plain English only, valid JSON, no extra text.`;
 }
 
 /** Is a recipe ingredient covered by something in the pantry? */
@@ -38,19 +42,34 @@ export function inPantry(name: string, pantry: ChefPantry[]) {
   return !!c && pantry.some(p => p.ings.some(i => relatedCanon(canonical(i), c)));
 }
 
-/** A recipe-book photo for an AI meal with the same (or nearly the same) name. */
-export function photoFor(name: string, book: Meal[] = []): string | undefined {
-  const n = canonical(name);
-  if (!n) return undefined;
-  const exact = book.find(m => canonical(m.name) === n);
-  if (exact) return exact.thumb;
-  const words = n.split(' ').filter(w => w.length > 2);
-  if (words.length < 2) return undefined;
-  return book.find(m => { const b = canonical(m.name); return words.every(w => ` ${b} `.includes(` ${w} `)); })?.thumb;
+/**
+ * Pull whole meal objects out of a broken AI answer (one bad character shouldn't lose every recipe).
+ * Walks the text, collects each balanced {...} that looks like a meal, and keeps the ones that parse.
+ */
+export function salvageMeals(raw: string): { meals: any[] } {
+  const meals: any[] = [];
+  const text = String(raw ?? '');
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '{') continue;
+    let depth = 0, inStr = false, esc = false, end = -1;
+    for (let k = i; k < text.length; k++) {
+      const ch = text[k];
+      if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { end = k; break; } }
+    }
+    if (end < 0) continue;
+    const chunk = text.slice(i, end + 1);
+    if (/"name"/.test(chunk) && /"ingredients"/.test(chunk) && /"steps"/.test(chunk) && !/"meals"/.test(chunk)) {
+      try { meals.push(JSON.parse(chunk.replace(/,\s*([}\]])/g, '$1'))); i = end; } catch { /* look inside it */ }
+    }
+  }
+  return { meals };
 }
 
 /** Check and tidy the AI's answer. Unusable or diet-breaking meals are dropped. */
-export function parseChef(j: any, pantry: ChefPantry[], o: { diets?: string[]; book?: Meal[] } = {}): AiMeal[] {
+export function parseChef(j: any, pantry: ChefPantry[], o: { diets?: string[]; max?: number } = {}): AiMeal[] {
   const out: AiMeal[] = [];
   for (const m of Array.isArray(j?.meals) ? j.meals : []) {
     const name = String(m?.name ?? '').trim().slice(0, 80);
@@ -67,9 +86,8 @@ export function parseChef(j: any, pantry: ChefPantry[], o: { diets?: string[]; b
       minutes: Math.max(5, Math.min(240, Math.round(+m?.minutes || 30))), main, mainHave: inPantry(main, pantry),
       ingredients, buy: ingredients.filter(i => !i.have).map(i => i.name),
       swaps: (Array.isArray(m?.swaps) ? m.swaps : []).map((s: any) => String(s).trim()).filter(Boolean).slice(0, 4), steps,
-      thumb: photoFor(name, o.book),
     });
   }
   // Meals built on what they have come first.
-  return out.sort((a, b) => Number(b.mainHave) - Number(a.mainHave) || a.buy.length - b.buy.length).slice(0, 3);
+  return out.sort((a, b) => Number(b.mainHave) - Number(a.mainHave) || a.buy.length - b.buy.length).slice(0, o.max ?? 3);
 }
