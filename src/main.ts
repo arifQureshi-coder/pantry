@@ -7,7 +7,7 @@ import { lookupBarcode } from './off';
 import { askAI, extractReceipt, readExpiry, suggestCategory, suggestCategories, suggestIngredients, fileToJpeg, hasKey } from './ai';
 import { mapIngredient, fixKey, norm as normIngredient, INGREDIENT_NAMES } from './ingredients';
 import { isBasic } from './ingredients';
-import { pickCards, regionName, splitSteps, fetchAllMeals, haveIngredient, MAX_SHUFFLES, type Meal, type Scored, type PantryIng } from './recipes';
+import { pickCards, regionName, splitSteps, fetchAllMeals, haveIngredient, MAX_SHUFFLES, SHOP_MAX, type Meal, type Scored, type PantryIng } from './recipes';
 import { ocrExpiry, ocrReceiptPhotos } from './ocr';
 import { parseReceiptParts, receiptTotalCheck, shouldFallbackToAi } from './receipt';
 // Camera/barcode code (~400 KB) is loaded only when first needed.
@@ -941,7 +941,8 @@ async function loadPicksState() {
 /** Recipes are loaded once and kept on the phone; refreshed weekly when online. */
 async function ensureRecipes(force = false) {
   if (R.loading) return;
-  const fresh = R.meals && Date.now() - R.fetchedAt < RECIPES_MAX_AGE;
+  // Recipes saved before meal types were kept can't be filtered to mains: load them again.
+  const fresh = R.meals && Date.now() - R.fetchedAt < RECIPES_MAX_AGE && R.meals.every(m => m.category !== undefined);
   if (!force && (fresh || (R.meals && !navigator.onLine))) return;
   R.loading = true; R.error = ''; repaintPicks();
   try {
@@ -959,9 +960,12 @@ function picksBannerHtml() {
   let line: string;
   if (!R.meals) line = R.loading ? 'Finding ideas from what you have…' : 'Ideas from what you have';
   else {
-    const cards = todaysCards();
+    const all = todaysCards();
+    const cards = all.filter(c => !c.shop);
+    const shop = all.length - cards.length;
     const expiring = new Set(cards.flatMap(c => c.rescue)).size;
-    line = cards.length ? `${cards.length} idea${cards.length === 1 ? '' : 's'} from what you have${expiring ? ` · ${expiring} expiring soon` : ''}` : 'No strong matches right now';
+    line = cards.length ? `${cards.length} idea${cards.length === 1 ? '' : 's'} from what you have${expiring ? ` · ${expiring} expiring soon` : ''}`
+      : shop ? `${shop} idea${shop === 1 ? '' : 's'} if you buy a few things` : 'No strong matches right now';
   }
   return `<button class="banner picks" id="picks-open"><span>🍳</span><span><b>What to cook today?</b><br><small>${esc(line)}</small></span><span>›</span></button>`;
 }
@@ -973,12 +977,12 @@ function picksView() {
   let body: string;
   if (!R.meals && R.loading) body = '<div class="empty"><div class="spinner"></div><p>Loading recipes… This happens once; after that they work offline.</p></div>';
   else if (!R.meals) body = `<div class="empty"><div class="empty-icon">🍳</div><h3>Recipes didn't load</h3><p>${esc(R.error || 'Connect to the internet to load recipes the first time.')}</p><button class="btn tonal" id="pk-retry">Try again</button></div>`;
-  else if (!cards.length) body = `<div class="empty"><div class="empty-icon">🥕</div><h3>No strong matches right now</h3><p>Ideas show when you have at least 60% of a recipe's ingredients. Add a few more groceries, or check the Ingredient on your items.</p></div>`;
+  else if (!cards.length) body = `<div class="empty"><div class="empty-icon">🥕</div><h3>No strong matches right now</h3><p>Ideas show when you have a main meal's main ingredient and at least 60% of the rest, or need to buy only ${SHOP_MAX} things or fewer. Add a few more groceries, or check the Ingredient on your items.</p></div>`;
   else body = `<div class="picks-grid">${cards.map(c => `<button class="pick" data-meal="${esc(c.meal.id)}">
       <img src="${esc(c.meal.thumb)}" alt="" loading="lazy">
       <span class="pick-body"><span class="pick-region">${esc(regionName(c.region))}</span><b class="pick-name">${esc(c.meal.name)}</b>
-      <span class="pick-have">Have ${c.have} of ${c.total}</span>${c.rescue.length ? `<span class="rescue">⏰ Uses ${c.rescue.length} expiring</span>` : ''}</span></button>`).join('')}</div>
-    ${cards.length < 4 ? '<p class="muted center">Only good matches are shown (60% or more of the ingredients).</p>' : ''}
+      <span class="pick-have">Have ${c.have} of ${c.total}</span>${c.shop ? `<span class="shop-for">🛒 Buy ${esc(c.missing.join(' + '))}</span>` : ''}${c.rescue.length ? `<span class="rescue">⏰ Uses ${c.rescue.length} expiring</span>` : ''}</span></button>`).join('')}</div>
+    <p class="muted center">${cards.some(c => c.shop) ? '🛒 cards: nothing is ready in that cuisine, so these show what to buy. ' : ''}Only main meals with their main ingredient in your pantry count as ready.</p>
     <button class="btn tonal shuffle" id="pk-shuffle" ${left ? '' : 'disabled'}>🔀 ${left ? `Shuffle (${left} left today)` : 'No shuffles left today'}</button>`;
   return `<header class="hdr"><button class="sheet-back hdr-back" id="pk-back" aria-label="Back">←</button><h1>Pantry Picks</h1></header>
     <p class="muted">What can you cook today with what you have?</p>

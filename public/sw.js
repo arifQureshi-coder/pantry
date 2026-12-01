@@ -1,6 +1,6 @@
 // Offline support: cache the app shell, serve same-origin files cache-first and update in the background.
 // API calls (Open Food Facts, Gemini, OpenAI, TheMealDB) always go to the network; the app keeps recipe data itself.
-const CACHE = 'pantry-v17';
+const CACHE = 'pantry-v18';
 // Recipe photos (Pantry Picks) are kept across app updates so recipes look right offline. Oldest go first past the limit.
 const IMG_CACHE = 'pantry-recipe-images';
 const IMG_LIMIT = 150;

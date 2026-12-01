@@ -31,20 +31,21 @@ const closed = () => page.waitForSelector('.sheet-wrap.open', { state: 'detached
 const shot = async name => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` }); };
 
 // ---------- fake TheMealDB ----------
-const meal = (id, name, area, ings) => {
-  const m = { idMeal: id, strMeal: name, strArea: area, strMealThumb: `https://www.themealdb.com/images/media/meals/${id}.jpg`, strInstructions: 'STEP 1\r\nBrown the mince with onion and garlic.\r\n\r\nSTEP 2\r\nAdd tomatoes and simmer 20 minutes.' };
+const meal = (id, name, area, ings, cat = 'Beef') => {
+  const m = { idMeal: id, strMeal: name, strArea: area, strCategory: cat, strMealThumb: `https://www.themealdb.com/images/media/meals/${id}.jpg`, strInstructions: 'STEP 1\r\nBrown the mince with onion and garlic.\r\n\r\nSTEP 2\r\nAdd tomatoes and simmer 20 minutes.' };
   ings.forEach(([n, q], k) => { m[`strIngredient${k + 1}`] = n; m[`strMeasure${k + 1}`] = q; });
   return m;
 };
 const MEALS = [
   meal('101', 'Spaghetti Bolognese', 'Italian', [['Minced Beef', '500g'], ['Onions', '1'], ['Garlic Clove', '2'], ['Chopped Tomatoes', '400g'], ['Spaghetti', '400g'], ['Salt', 'pinch'], ['Olive Oil', '1 tbsp']]),
   meal('102', 'Beef Lasagne', 'Italian', [['Minced Beef', '500g'], ['Onions', '1'], ['Garlic', '2 cloves'], ['Chopped Tomatoes', '400g'], ['Lasagne Sheets', '9']]),
-  meal('103', 'Greek Salad', 'Greek', [['Tomatoes', '4'], ['Cucumber', '1'], ['Feta', '200g'], ['Olives', '50g'], ['Red Onions', '1']]),
-  meal('104', 'Egg Fried Rice', 'Chinese', [['Rice', '2 cups'], ['Eggs', '2'], ['Peas', '1 cup'], ['Spring Onions', '3'], ['Soy Sauce', '2 tbsp'], ['Vegetable Oil', '1 tbsp']]),
-  meal('105', 'Chicken Karahi', 'Pakistani', [['Chicken', '1kg'], ['Tomatoes', '4'], ['Ginger', '1 tbsp'], ['Garlic', '1 tbsp'], ['Green Chilli', '4'], ['Yoghurt', '1 cup'], ['Garam Masala', '1 tsp']]),
+  meal('103', 'Greek Salad', 'Greek', [['Tomatoes', '4'], ['Cucumber', '1'], ['Feta', '200g'], ['Olives', '50g'], ['Red Onions', '1']], 'Side'),
+  meal('104', 'Egg Fried Rice', 'Chinese', [['Rice', '2 cups'], ['Eggs', '2'], ['Peas', '1 cup'], ['Spring Onions', '3'], ['Soy Sauce', '2 tbsp'], ['Vegetable Oil', '1 tbsp']], 'Vegetarian'),
+  meal('105', 'Chicken Karahi', 'Pakistani', [['Chicken', '1kg'], ['Tomatoes', '4'], ['Ginger', '1 tbsp'], ['Garlic', '1 tbsp'], ['Green Chilli', '4'], ['Yoghurt', '1 cup'], ['Garam Masala', '1 tsp']], 'Chicken'),
   meal('106', 'Cottage Pie', 'British', [['Minced Beef', '500g'], ['Onions', '1'], ['Potatoes', '1kg'], ['Carrots', '2'], ['Beef Stock', '300ml'], ['Butter', '50g']]),
   meal('107', 'Beef Tacos', 'Mexican', [['Minced Beef', '500g'], ['Onions', '1']]),
-  meal('108', 'Spag with Garlic', 'Italian', [['Spaghetti', '400g'], ['Garlic', '4 cloves'], ['Olive Oil', '3 tbsp']]),
+  meal('108', 'Spag with Garlic', 'Italian', [['Spaghetti', '400g'], ['Garlic', '4 cloves'], ['Olive Oil', '3 tbsp']], 'Pasta'),
+  meal('109', 'Hummus', 'Lebanese', [['Garlic', '2'], ['Spring Onions', '1'], ['Olive Oil', '2 tbsp']], 'Starter'),
 ];
 const apiUrls = [];
 let apiUp = true;
@@ -136,7 +137,8 @@ let cards = await page.locator('.pick').allInnerTexts();
 check(cards.length === 2, 'two regions have good matches, so 2 cards (never weak ones)', cards.map(c => c.replace(/\n/g, ' ')).join(' | '));
 check(/MEDITERRANEAN[\s\S]*Spaghetti Bolognese[\s\S]*Have 5 of 5[\s\S]*Uses 1 expiring/i.test(cards[0]), 'Mediterranean card: Spaghetti Bolognese, Have 5 of 5, rescue badge', cards[0]);
 check(/ASIAN[\s\S]*Egg Fried Rice[\s\S]*Have 4 of 5/i.test(cards[1]), 'Asian card: Egg Fried Rice, Have 4 of 5', cards[1]);
-check(!cards.some(c => /Greek Salad|Tacos|Cottage Pie|Karahi/.test(c)), 'below-60% recipes and other regions are not shown');
+check(!cards.some(c => /Greek Salad|Tacos|Cottage Pie|Karahi|Hummus/.test(c)), 'below-60% recipes, other regions, sides and starters (hummus) are not shown');
+check((await page.locator('.shop-for').count()) === 0, 'no "shop for" cards when regions have a ready meal or nothing close');
 check(await page.locator('.pick img').first().getAttribute('src') === 'https://www.themealdb.com/images/media/meals/101.jpg', 'card has the recipe photo');
 await shot('2-picks');
 
@@ -221,6 +223,26 @@ await page.goto(BASE + '?shot=receipt-parts', { waitUntil: 'networkidle' });
 await page.waitForSelector('.receipt-tip');
 check(/Long receipt\? Take 2–3 close-ups \(top, middle, bottom\) for better results\./.test(await page.locator('.receipt-tip').innerText()), 'receipt screen shows the photo tip');
 await shot('5-receipt-tip');
+
+// ---------- 10. Nothing ready: "shop for" card shows what to buy ----------
+await wipe();
+n = 100;
+await makeOldDb(5, {
+  categories: cats, collections: [{ id: 'regular', name: 'Regular', builtin: true, createdAt: 0 }], kv: [{ key: 'catsSeeded', value: true }],
+  items: [item('Brown Onions', { categoryId: 'produce' }), item('Garlic', { categoryId: 'produce' }), item('Diced Tomatoes', { categoryId: 'canned' })],
+});
+await page.goto(BASE, { waitUntil: 'networkidle' });
+await page.waitForFunction(() => /if you buy a few things/.test(document.querySelector('#picks-open')?.textContent ?? ''), null, { timeout: 10000 });
+pass('banner: "1 idea if you buy a few things"');
+await page.locator('#picks-open').click();
+await page.waitForSelector('.pick');
+const shopCard = await page.locator('.pick').first().innerText();
+check(/Spag with Garlic[\s\S]*🛒 Buy Spaghetti/.test(shopCard), 'shop-for card: Spag with Garlic, buy Spaghetti', shopCard.replace(/\n/g, ' '));
+await shot('6-shop-for');
+await page.locator('.pick').first().click(); await page.waitForSelector('#rc-add');
+check(/Add missing to list \(1\)/.test(await page.locator('#rc-add').innerText()), 'shop-for detail: add the missing thing to the list');
+await page.locator('.sheet-wrap.open [data-close]').first().click(); await closed();
+
 await wipe();
 await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.waitForSelector('.page');

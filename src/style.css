@@ -322,3 +322,4 @@ button.card:active { background: var(--surface-2); }
 .recipe-ings .need .tick { color: var(--muted); }
 .recipe-ings .basic { color: var(--muted); }
 .recipe-steps { padding-left: 22px; } .recipe-steps li { margin: 0 0 10px; line-height: 1.45; }
+.shop-for { font-size: 12px; color: var(--info); background: var(--info-bg); border-radius: 10px; padding: 3px 8px; align-self: flex-start; line-height: 1.3; }

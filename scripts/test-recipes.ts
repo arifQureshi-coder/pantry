@@ -1,5 +1,5 @@
 import { cleanName, mapIngredient, related, isBasic, fixKey, INGREDIENT_NAMES } from '../src/ingredients.ts';
-import { parseMeal, scoreMeal, rankRegion, pickCards, regionOf, splitSteps, fetchAllMeals, neededIngredients, type Meal, type PantryIng } from '../src/recipes.ts';
+import { parseMeal, scoreMeal, rankRegion, pickCards, regionOf, splitSteps, fetchAllMeals, neededIngredients, heroKind, isMain, shopRegion, type Meal, type PantryIng } from '../src/recipes.ts';
 
 let fail = 0, pass = 0;
 function check(ok: boolean, msg: string, detail = '') {
@@ -60,21 +60,23 @@ for (const b of ['Salt', 'Black Pepper', 'Olive Oil', 'Vegetable Oil', 'Water', 
 check(!isBasic('Bell Pepper') && !isBasic('Red Pepper') && !isBasic('Sesame Oil'), 'not basics: peppers (vegetable), sesame oil');
 
 // ---------- recipes ----------
-const raw = (id: string, name: string, area: string, ings: string[]) => {
-  const m: any = { idMeal: id, strMeal: name, strArea: area, strMealThumb: `https://www.themealdb.com/images/media/meals/${id}.jpg`, strInstructions: 'STEP 1\r\nChop it.\r\n\r\nSTEP 2\r\nCook it.' };
+const raw = (id: string, name: string, area: string, ings: string[], cat = 'Beef') => {
+  const m: any = { idMeal: id, strMeal: name, strArea: area, strCategory: cat, strMealThumb: `https://www.themealdb.com/images/media/meals/${id}.jpg`, strInstructions: 'STEP 1\r\nChop it.\r\n\r\nSTEP 2\r\nCook it.' };
   ings.forEach((x, k) => { m[`strIngredient${k + 1}`] = x; m[`strMeasure${k + 1}`] = '1 cup'; });
   for (let k = ings.length + 1; k <= 20; k++) { m[`strIngredient${k}`] = k % 2 ? '' : null; m[`strMeasure${k}`] = ' '; }
   return m;
 };
 const meals = [
   raw('1', 'Beef Lasagne', 'Italian', ['Minced Beef', 'Onions', 'Garlic Clove', 'Chopped Tomatoes', 'Lasagne Sheets', 'Salt', 'Olive Oil']),
-  raw('2', 'Greek Salad', 'Greek', ['Tomatoes', 'Cucumber', 'Red Onions', 'Feta', 'Olives', 'Olive Oil']),
-  raw('3', 'Chicken Karahi', 'Pakistani', ['Chicken', 'Tomatoes', 'Ginger', 'Garlic', 'Green Chilli', 'Yoghurt', 'Garam Masala', 'Salt', 'Oil']),
-  raw('4', 'Dal', 'Indian', ['Red Lentils', 'Onion', 'Garlic', 'Turmeric', 'Cumin Seeds', 'Water']),
-  raw('5', 'Fried Rice', 'Chinese', ['Rice', 'Eggs', 'Peas', 'Spring Onions', 'Soy Sauce', 'Vegetable Oil']),
+  raw('2', 'Greek Salad', 'Greek', ['Tomatoes', 'Cucumber', 'Red Onions', 'Feta', 'Olives', 'Olive Oil'], 'Side'),
+  raw('3', 'Chicken Karahi', 'Pakistani', ['Chicken', 'Tomatoes', 'Ginger', 'Garlic', 'Green Chilli', 'Yoghurt', 'Garam Masala', 'Salt', 'Oil'], 'Chicken'),
+  raw('4', 'Dal', 'Indian', ['Red Lentils', 'Onion', 'Garlic', 'Turmeric', 'Cumin Seeds', 'Water'], 'Vegetarian'),
+  raw('5', 'Fried Rice', 'Chinese', ['Rice', 'Eggs', 'Peas', 'Spring Onions', 'Soy Sauce', 'Vegetable Oil'], 'Vegetarian'),
   raw('6', 'Meat Pie', 'Australian', ['Minced Beef', 'Onion', 'Puff Pastry', 'Beef Stock', 'Plain Flour', 'Worcestershire Sauce']),
   raw('7', 'Tacos', 'Mexican', ['Minced Beef', 'Tortillas', 'Onion']),
   raw('8', 'Spag Bol', 'Italian', ['Minced Beef', 'Onions', 'Garlic', 'Chopped Tomatoes', 'Spaghetti']),
+  raw('10', 'Hummus', 'Lebanese', ['Chickpeas', 'Garlic', 'Lemon', 'Tahini', 'Olive Oil'], 'Starter'),
+  raw('11', 'Chicken Fried Rice', 'Chinese', ['Chicken', 'Rice', 'Eggs', 'Peas', 'Spring Onions', 'Garlic'], 'Chicken'),
 ].map(parseMeal) as Meal[];
 eq(meals[0].ingredients.length, 7, 'parse: empty and null ingredient slots dropped');
 eq(neededIngredients(meals[0]).map(i => i.name), ['Minced Beef', 'Onions', 'Garlic Clove', 'Chopped Tomatoes', 'Lasagne Sheets'], 'needed: salt and olive oil ignored');
@@ -94,28 +96,48 @@ const med = rankRegion(meals, pantry, 'med');
 eq(med.map(s => s.meal.name), ['Spag Bol', 'Beef Lasagne'], 'rank: 100% before 80%; Greek salad (20%) left out');
 check(med.every(s => s.ratio >= 0.6), 'rank: only recipes with at least 60%');
 const cards = pickCards(meals, pantry);
-eq(cards.map(c => c.region), ['med', 'asian'], 'cards: one per region, fewer cards when a region has no good match');
-eq(cards[1].meal.name, 'Fried Rice', 'cards: Asian pick');
-eq(pickCards(meals, pantry, 1).map(c => c.meal.name), ['Beef Lasagne', 'Fried Rice'], 'shuffle: moves to the next good match');
+eq(cards.map(c => `${c.region}${c.shop ? ':shop' : ''}`), ['med', 'desi:shop', 'asian'], 'cards: one per region; Dal (buy 3 things) fills Indian / Pakistani; Aussie has nothing close, so no card');
+eq(cards[2].meal.name, 'Chicken Fried Rice', 'cards: Asian pick (6 of 6 beats Fried Rice 4 of 5)');
+eq(pickCards(meals, pantry, 1).map(c => c.meal.name), ['Beef Lasagne', 'Dal', 'Fried Rice'], 'shuffle: moves to the next good match');
 const withChicken = [...pantry, P('tomato', true, 'Tomatoes'), P('ginger'), P('green chilli'), P('yoghurt')];
 const desi = rankRegion(meals, withChicken, 'desi');
 eq(desi[0]?.meal.name, 'Chicken Karahi', 'rank: karahi shows with 6 of 7');
-const rescueFirst = rankRegion([...meals, parseMeal(raw('9', 'Plain Pasta', 'Italian', ['Spaghetti', 'Garlic']))!], pantry, 'med');
+const rescueFirst = rankRegion([...meals, parseMeal(raw('9', 'Plain Pasta', 'Italian', ['Spaghetti', 'Garlic'], 'Pasta'))!], pantry, 'med');
 eq(rescueFirst[0].meal.name, 'Spag Bol', 'rank: recipe using expiring food ranks above a 100% match without it');
 eq(pickCards(meals, []), [], 'cards: empty pantry, no cards');
+
+// ---------- main meals only, hero rule, shop-for cards ----------
+check(!isMain(meals.find(m => m.name === 'Hummus')!) && !isMain(meals.find(m => m.name === 'Greek Salad')!), 'mains only: hummus (starter) and salad (side) are not meals');
+const hummusPantry = [P('chickpea'), P('garlic'), P('lemon'), P('tahini')];
+eq(pickCards(meals, hummusPantry).map(c => c.meal.name), [], 'hummus never shows, even with 100% of its ingredients');
+eq([heroKind('chicken'), heroKind('minced beef'), heroKind('egg'), heroKind('red lentil'), heroKind('spaghetti'), heroKind('rice'), heroKind('chicken stock'), heroKind('green bean'), heroKind('onion')],
+  ['protein', 'protein', 'protein', 'protein', 'base', 'base', null, null, null], 'hero: proteins and bases, not stock, green beans or onion');
+const noChicken = pantry.filter(p => p.ingredient !== 'chicken');
+const cfr = scoreMeal(meals.find(m => m.name === 'Chicken Fried Rice')!, noChicken)!;
+check(cfr.ratio >= 0.6 && !cfr.heroOk, 'hero: Chicken Fried Rice is 5 of 6 but there is no chicken', `${cfr.have}/${cfr.total}`);
+check(!rankRegion(meals, noChicken, 'asian').some(s => s.meal.name === 'Chicken Fried Rice'), 'hero: so it is not a ready meal');
+check(rankRegion(meals, pantry, 'asian').some(s => s.meal.name === 'Chicken Fried Rice'), 'hero: with chicken it is ready');
+check(rankRegion(meals, pantry, 'asian').some(s => s.meal.name === 'Fried Rice'), 'hero: Fried Rice (no protein, base is rice) still shows');
+const veg = [P('onion'), P('garlic'), P('chopped tomato'), P('egg', true, 'Eggs')];
+const shop = shopRegion(meals, veg, 'med');
+eq(shop.map(s => s.meal.name), ['Beef Lasagne', 'Spag Bol'], 'shop-for: closest main meals (2 to buy) when nothing is ready');
+eq(shop[0]?.missing, ['Minced Beef', 'Lasagne Sheets'], 'shop-for: lists what to buy');
+eq(pickCards(meals, veg).find(c => c.region === 'med')?.shop, true, 'shop-for card fills a region with no ready meal');
+check(shopRegion(meals, [P('salt')], 'med').length === 0, 'shop-for: not when you have none of it');
+check(shopRegion(meals, [P('onion')], 'aussie').length === 0, 'shop-for: not when it needs more than 3 things');
 
 // ---------- loading recipes ----------
 const urls: string[] = [];
 const fake = (async (u: string) => {
   urls.push(u);
   const l = u.slice(-1);
-  const list = l === 'b' ? [meals[0], meals[6]].map(m => ({ idMeal: m.id, strMeal: m.name, strArea: m.area, strMealThumb: m.thumb, strInstructions: m.steps, strIngredient1: 'Minced Beef' })) : l === 'c' ? [{ idMeal: '3', strMeal: 'Chicken Karahi', strArea: 'Pakistani', strIngredient1: 'Chicken' }] : null;
+  const list = l === 'b' ? [meals[0], meals[6]].map(m => ({ idMeal: m.id, strMeal: m.name, strArea: m.area, strMealThumb: m.thumb, strInstructions: m.steps, strCategory: 'Beef', strIngredient1: 'Minced Beef' })) : l === 'c' ? [{ idMeal: '3', strMeal: 'Chicken Karahi', strArea: 'Pakistani', strCategory: 'Chicken', strIngredient1: 'Chicken' }, { idMeal: '10', strMeal: 'Hummus', strArea: 'Lebanese', strCategory: 'Starter', strIngredient1: 'Chickpeas' }] : null;
   return new Response(JSON.stringify({ meals: list }), { status: 200 });
 }) as typeof fetch;
 const loaded = await fetchAllMeals('', fake);
 eq(urls.length, 26, 'load: one request per letter');
 check(urls[0] === 'https://www.themealdb.com/api/json/v1/1/search.php?f=a', 'load: free test key 1 when no key is set', urls[0]);
-eq(loaded.map(m => m.name).sort(), ['Beef Lasagne', 'Chicken Karahi'], 'load: only the 4 regions are kept (Tacos dropped)');
+eq(loaded.map(m => m.name).sort(), ['Beef Lasagne', 'Chicken Karahi'], 'load: only main meals in the 4 regions are kept (Tacos and Hummus dropped)');
 urls.length = 0;
 await fetchAllMeals('  ab12cd ', fake);
 check(urls[0].includes('/v1/ab12cd/search.php'), 'load: supporter key from Settings goes in the URL', urls[0]);
