@@ -12,6 +12,7 @@ import { DIETS } from './diets';
 import { chefPrompt, parseChef, salvageMeals, pantrySig, AI_PER_DAY, AI_TARGET, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
 import { ocrExpiry, ocrReceiptPhotos } from './ocr';
 import { parseReceiptParts, receiptTotalCheck, shouldFallbackToAi } from './receipt';
+import { toText, toPrintHtml, lineCount, type ExportDoc, type ExportLine } from './exporter';
 // Camera/barcode code (~400 KB) is loaded only when first needed.
 const scanner = () => import('./scanner');
 
@@ -250,7 +251,7 @@ function itemsView() {
       <div class="hdr-right"><div class="seg small" role="tablist">
         <button data-view="grid" class="${S.view === 'grid' ? 'on' : ''}" aria-label="Category grid">Grid</button>
         <button data-view="list" class="${S.view === 'list' ? 'on' : ''}" aria-label="List by category">List</button>
-      </div>${gearBtn()}</div>
+      </div>${active().length ? '<button class="icon-btn" id="export-btn" aria-label="Export" title="Export">⤴</button>' : ''}${gearBtn()}</div>
     </header>
     ${(() => { const check = datesToCheck(); return check.length ? `<button class="banner check" id="dates-check">
         <span>📅</span><span><b>${check.length} date${check.length > 1 ? 's' : ''} to check</b><br><small>${esc(check.slice(0, 3).map(i => i.name).join(', '))}${check.length > 3 ? '…' : ''}</small></span><span>›</span></button>` : ''; })()}
@@ -485,6 +486,7 @@ function bindItems() {
   $('#dates-check')?.addEventListener('click', openDatesSheet);
   $('#filter-btn')?.addEventListener('click', openFilterSheet);
   $('#sel-btn')?.addEventListener('click', () => selecting ? endSelect() : startSelect());
+  $('#export-btn')?.addEventListener('click', () => openExportSheet(itemsExportDoc, 'items'));
   bindSelBar();
   $<HTMLSelectElement>('#sort')?.addEventListener('change', e => { S.sort = (e.target as HTMLSelectElement).value as any; render(); });
   document.querySelectorAll<HTMLElement>('[data-clear]').forEach(b => b.onclick = () => {
@@ -1761,7 +1763,7 @@ function shoppingView() {
   // Grouped by collection under "All collections"; one plain list when a collection is picked.
   const groups = S.shopCol === 'all' ? sortedCols().map(c => ({ c, rows: all.filter(s => colId(s) === c.id) })).filter(g => g.rows.length) : [];
   return `<header class="hdr"><h1>Shopping list</h1><div class="hdr-right">${done.length ? '<button class="link" id="clear-done">Clear ticked</button>' : ''}${gearBtn()}</div></header>
-    <div class="row-between"><span class="muted">${open.length} to buy</span>
+    <div class="row-between"><div class="tb-left"><span class="muted">${open.length} to buy</span>${all.length ? '<button class="btn-filter" id="shop-export" aria-label="Export">⤴ Export</button>' : ''}</div>
       <select id="shop-col" class="sort col-filter" aria-label="Collection"><option value="all" ${S.shopCol === 'all' ? 'selected' : ''}>All collections</option>
       ${sortedCols().map(c => `<option value="${esc(c.id)}" ${S.shopCol === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
     <form class="search" id="add-shop"><span>＋</span><input id="shop-in" placeholder="Add to ${esc(S.shopCol === 'all' ? colOf(db.REGULAR_ID).name : colOf(S.shopCol).name)}" autocomplete="off" enterkeyhint="done"></form>
@@ -1774,6 +1776,7 @@ function shoppingView() {
 }
 function bindShopping() {
   $<HTMLSelectElement>('#shop-col')?.addEventListener('change', e => { S.shopCol = (e.target as HTMLSelectElement).value; render(); });
+  $('#shop-export')?.addEventListener('click', () => openExportSheet(shopExportDoc, 'shop'));
   const sq = $<HTMLInputElement>('#shop-q');
   sq.addEventListener('input', () => { S.shopQ = sq.value; const at = sq.selectionStart; render(); const n = $<HTMLInputElement>('#shop-q'); n.focus(); n.setSelectionRange(at, at); });
   $('#add-shop').onsubmit = async e => {
@@ -1787,6 +1790,85 @@ function bindShopping() {
   });
   document.querySelectorAll<HTMLElement>('[data-rm]').forEach(b => b.onclick = async () => { await db.del('shopping', b.dataset.rm!); S.shop = S.shop.filter(x => x.id !== b.dataset.rm); render(); });
   $('#clear-done')?.addEventListener('click', async () => { const gone = S.shop.filter(x => x.done && (S.shopCol === 'all' || colId(x) === S.shopCol)); for (const s of gone) await db.del('shopping', s.id); S.shop = S.shop.filter(x => !gone.includes(x)); render(); });
+}
+
+// ---------- export (share / copy / save as PDF) ----------
+// Exports exactly what the screen shows: the Items screen's collection, filters and search; the shopping list's collection and search.
+const todayLabel = () => new Date().toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' });
+function itemsExportDoc(): ExportDoc {
+  const list = filtered();
+  const narrow = [S.cat !== 'all' ? catOf(S.cat).name : '', S.loc !== 'all' ? S.loc : '', S.status !== 'all' ? STATUS_LABEL[S.status] : '', S.q.trim() ? `“${S.q.trim()}”` : ''].filter(Boolean);
+  const byCat = new Map<string, Item[]>();
+  for (const i of list) { const k = catKey(i.categoryId); byCat.set(k, [...(byCat.get(k) ?? []), i]); }
+  const line = (i: Item): ExportLine => ({
+    text: `${i.name}${i.quantity > 1 ? ` ×${i.quantity}` : ''}`,
+    detail: [i.location, S.col === 'all' ? colOf(colId(i)).name : '',
+      i.noExpiry ? 'no expiry' : isFinalDate(i) ? `expires ${prettyDate(i.expiry!, i.expiryMonthOnly)}` : i.expiry ? 'date not confirmed' : ''].filter(Boolean).join(' · '),
+  });
+  return {
+    title: `Pantry – ${S.col === 'all' ? 'All collections' : colOf(S.col).name}`,
+    subtitle: [...narrow, `${list.length} item${list.length === 1 ? '' : 's'}`, todayLabel()].join(' · '),
+    sections: displayCats().filter(c => byCat.has(c.id)).map(c => ({ heading: `${c.icon} ${c.name}`, lines: byCat.get(c.id)!.map(line) })),
+  };
+}
+function shopExportDoc(withTicked = false): ExportDoc {
+  const sq = S.shopQ.trim().toLowerCase();
+  const rows = S.shop.filter(s => (S.shopCol === 'all' || colId(s) === S.shopCol) && (!sq || s.name.toLowerCase().includes(sq)) && (withTicked || !s.done))
+    .sort((a, b) => Number(a.done) - Number(b.done) || b.addedAt - a.addedAt);
+  const line = (s: ShopItem): ExportLine => ({ text: s.name, done: s.done });
+  const toBuy = rows.filter(s => !s.done).length;
+  return {
+    title: `Shopping list – ${S.shopCol === 'all' ? 'All collections' : colOf(S.shopCol).name}`,
+    subtitle: [S.shopQ.trim() ? `“${S.shopQ.trim()}”` : '', `${toBuy} to buy`, todayLabel()].filter(Boolean).join(' · '),
+    sections: S.shopCol === 'all'
+      ? sortedCols().map(c => ({ heading: c.name, lines: rows.filter(s => colId(s) === c.id).map(line) })).filter(g => g.lines.length)
+      : [{ lines: rows.map(line) }],
+  };
+}
+async function copyText(text: string) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* older browsers */ }
+  const ta = Object.assign(document.createElement('textarea'), { value: text });
+  ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0';
+  document.body.appendChild(ta); ta.select();
+  const ok = document.execCommand('copy'); ta.remove(); return ok;
+}
+/** Print only the export (the phone's print screen offers Save as PDF / Save to Files). */
+function printDoc(d: ExportDoc) {
+  document.getElementById('print-area')?.remove();
+  const area = Object.assign(document.createElement('div'), { id: 'print-area', innerHTML: toPrintHtml(d) });
+  document.body.appendChild(area);
+  const title = document.title;
+  document.title = `${d.title} – ${todayLabel()}`; // becomes the PDF's file name
+  const done = () => { document.title = title; area.remove(); window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  window.print();
+}
+function openExportSheet(build: (withTicked?: boolean) => ExportDoc, kind: 'items' | 'shop') {
+  let withTicked = false;
+  const hasTicked = kind === 'shop' && S.shop.some(s => s.done && (S.shopCol === 'all' || colId(s) === S.shopCol));
+  const s = sheet('<div id="exp-body"></div>', { title: 'Export' });
+  const paint = () => {
+    const d = build(withTicked), n = lineCount(d);
+    $('#exp-body', s.el).innerHTML = `<p class="muted" id="exp-scope">${esc(d.title)}<br><small>${esc(d.subtitle ?? '')}</small></p>
+      ${hasTicked ? `<label class="toggle"><input type="checkbox" id="exp-ticked" ${withTicked ? 'checked' : ''}> Include ticked items</label>` : ''}
+      ${n ? `<div class="exp-actions">
+        <button class="btn primary" id="exp-share">📤 Share as text</button>
+        <button class="btn tonal" id="exp-copy">📋 Copy</button>
+        <button class="btn tonal" id="exp-pdf">📄 Save as PDF</button></div>`
+      : '<p>Nothing to export with this view.</p>'}`;
+    $<HTMLInputElement>('#exp-ticked', s.el)?.addEventListener('change', e => { withTicked = (e.target as HTMLInputElement).checked; paint(); });
+    $('#exp-share', s.el)?.addEventListener('click', async () => {
+      const text = toText(build(withTicked));
+      if (navigator.share) {
+        try { await navigator.share({ title: d.title, text }); s.close(); } catch (e) { if ((e as Error)?.name !== 'AbortError') { await copyText(text); toast('Copied – paste it anywhere'); } }
+        return;
+      }
+      toast(await copyText(text) ? 'Sharing isn’t available here – copied instead' : 'Couldn’t share');
+    });
+    $('#exp-copy', s.el)?.addEventListener('click', async () => { toast(await copyText(toText(build(withTicked))) ? 'Copied' : 'Couldn’t copy'); s.close(); });
+    $('#exp-pdf', s.el)?.addEventListener('click', () => { const doc = build(withTicked); s.close(); setTimeout(() => printDoc(doc), 280); });
+  };
+  paint();
 }
 
 // ---------- stats ----------
