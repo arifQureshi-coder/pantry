@@ -1869,7 +1869,7 @@ async function makePdf(d: ExportDoc): Promise<File> {
 /** Share the PDF (Save to Files, AirDrop, WhatsApp…); where sharing files isn't possible, download it. */
 async function sharePdf(file: File): Promise<'shared' | 'cancelled' | 'downloaded' | 'needs-tap'> {
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: file.name }); return 'shared'; }
+    try { await navigator.share({ files: [file] }); return 'shared'; } // file only: iPhone saves any title as an extra text file
     catch (e) { const n = (e as Error)?.name; if (n === 'AbortError') return 'cancelled'; if (n === 'NotAllowedError') return 'needs-tap'; throw e; }
   }
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();

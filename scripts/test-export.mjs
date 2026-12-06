@@ -27,7 +27,7 @@ await ctx.addInitScript(() => {
   navigator.canShare = d => !!d;
   navigator.share = async d => {
     if (d.files && window.__exp.denyNext) { window.__exp.denyNext = false; throw Object.assign(new Error('needs a tap'), { name: 'NotAllowedError' }); }
-    if (d.files) { const f = d.files[0]; const head = new TextDecoder('latin1').decode(new Uint8Array(await f.arrayBuffer())); window.__exp.shared.push({ file: f.name, type: f.type, size: f.size, head: head.slice(0, 9), pages: (head.match(/\/Count (\d+)/) || [])[1], eof: head.trimEnd().endsWith('%%EOF') }); return; }
+    if (d.files) { const f = d.files[0]; const head = new TextDecoder('latin1').decode(new Uint8Array(await f.arrayBuffer())); window.__exp.shared.push({ extra: Object.keys(d).filter(k => k !== 'files'), file: f.name, type: f.type, size: f.size, head: head.slice(0, 9), pages: (head.match(/\/Count (\d+)/) || [])[1], eof: head.trimEnd().endsWith('%%EOF') }); return; }
     window.__exp.shared.push(d);
   };
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.__exp.copied.push(t); } }, configurable: true });
@@ -103,6 +103,7 @@ await page.locator('#exp-pdf').click(); await closed();
 e = await exp();
 const pf = e.shared.at(-1);
 check(!!pf && pf.type === 'application/pdf' && /^Pantry – All collections – \d{1,2} \w{3} \d{4}\.pdf$/.test(pf.file), 'PDF: shared as a named .pdf file', pf?.file);
+check(!!pf && pf.extra.length === 0, 'PDF: shares the file only (no title, so no extra text file)', JSON.stringify(pf?.extra));
 check(!!pf && pf.head === '%PDF-1.4\n' && pf.eof && pf.pages === '1' && pf.size > 5000, 'PDF: a real one-page PDF', JSON.stringify(pf));
 check(await page.locator('.toast', { hasText: 'Done – Pantry – All collections' }).count() === 1, 'PDF: message names the file after sharing');
 // When the phone wants a fresh tap, a "PDF ready" sheet offers the button.
