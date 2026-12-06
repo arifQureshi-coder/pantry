@@ -377,8 +377,8 @@ button.card:active { background: var(--surface-2); }
 .oops-box p { margin: 0 0 16px; line-height: 1.45; }
 .oops-box .btn { width: 100%; }
 .ai-left { margin: -2px 0 8px; }
-.picks-grid > .pick:only-child { grid-column: 1 / -1; }
-.picks-grid > .pick:only-child img { aspect-ratio: 16 / 9; }
+.picks-grid > .card-wrap:only-child { grid-column: 1 / -1; }
+.picks-grid > .card-wrap:only-child .pick img { aspect-ratio: 16 / 9; }
 /* AI Chef pop-up: neon border so it feels like its own place */
 .sheet.neon { border: 2px solid transparent; background: linear-gradient(var(--bg), var(--bg)) padding-box, linear-gradient(120deg, #a855f7, #ec4899, #f59e0b, #22d3ee) border-box;
   box-shadow: 0 0 18px rgba(168,85,247,.55), 0 0 42px rgba(236,72,153,.35), inset 0 0 14px rgba(168,85,247,.15); }
@@ -410,3 +410,13 @@ button.card:active { background: var(--surface-2); }
 /* ---------- export ---------- */
 .exp-actions { display: grid; gap: 10px; margin-top: 12px; }
 .exp-actions .btn { width: 100%; justify-content: center; }
+
+/* ---------- ❤️ saved recipes ---------- */
+.card-wrap { position: relative; display: flex; }
+.card-wrap > .pick, .card-wrap > .ai-card { flex: 1; min-width: 0; }
+.heart { position: absolute; top: 8px; right: 8px; z-index: 1; width: 36px; height: 36px; border-radius: 50%; border: 0; background: rgba(255,255,255,.92); box-shadow: 0 1px 4px rgba(0,0,0,.18); font-size: 18px; line-height: 36px; text-align: center; padding: 0; color: #e11d48; }
+.heart.on { background: #fff; }
+.ai-card .ai-body { padding-right: 34px; }
+.fav-row { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 10px 0 4px; }
+.fav-btn { padding: 8px 16px; }
+.ai-info { background: #faf5ff; border: 1px solid #e9d5ff; color: #6b21a8; border-radius: 12px; padding: 10px 12px; font-size: 14px; margin: 10px 0; }

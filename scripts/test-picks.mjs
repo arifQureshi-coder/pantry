@@ -438,6 +438,101 @@ await page.locator('#oops-ok').click();
 check(await page.locator('.oops').count() === 0 && await page.locator('[data-tab=items]').isEnabled(), 'pop-up closes and the app keeps working');
 errors.splice(0, errors.length, ...errors.filter(e => !/test boom/.test(e)));
 
+// ---------- 8c. ❤️ Saved recipes; AI ideas stay until new ones are made on another day ----------
+const favs = async () => (await readDb()).kv.find(r => r.key === 'favourites')?.value ?? [];
+await openAi();
+check(/Ideas stay until you make new ones on another day\. Tap ♡ to keep one forever/.test(await page.locator(`${aiSheet} .ai-info`).innerText()), 'AI Chef says ideas stay until new ones are made another day, ♡ keeps one');
+check(await page.locator(`${aiSheet} .card-wrap .heart`).count() === await page.locator(`${aiSheet} .ai-card`).count(), 'every AI card has a ♡');
+const keemaWrap = page.locator(`${aiSheet} .card-wrap`, { hasText: 'Keema Matar' }).first();
+await keemaWrap.locator('.heart').click();
+await page.waitForSelector('.toast:has-text("Saved to ❤️ Saved")');
+let fv = await favs();
+check(fv.length === 1 && fv[0].kind === 'ai' && fv[0].ai.name === 'Keema Matar' && fv[0].ai.steps.length > 0, 'tap ♡ on an AI idea: saved with the whole recipe', JSON.stringify(fv.map(f => f.id)));
+check(await keemaWrap.locator('.heart').innerText() === '❤️' && await page.locator('.sheet-wrap.open').count() === 1, '♡ turns ❤️ and doesn\'t open the recipe');
+await page.locator(`${aiSheet} .ai-card`, { hasText: 'Spaghetti Bolognese' }).first().click();
+await page.waitForSelector('#fav-toggle');
+check(/♡ Save recipe[\s\S]*Not saved · clears when you make new ideas on another day/.test(await page.locator('.sheet-wrap.open:last-of-type .fav-row').innerText()), 'unsaved AI recipe page: "Not saved · clears when you make new ideas on another day"');
+await page.locator('.sheet-wrap.open:last-of-type .sheet-back').click(); await page.waitForFunction(() => document.querySelectorAll('.sheet-wrap.open').length === 1);
+await page.locator(`${aiSheet} .ai-card`, { hasText: 'Keema Matar' }).first().click();
+await page.waitForSelector('#fav-toggle');
+check(/❤️ Saved[\s\S]*Kept in ❤️ Saved until you remove it/.test(await page.locator('.sheet-wrap.open:last-of-type .fav-row').innerText()), 'saved AI recipe page: "❤️ Saved · kept until you remove it"');
+await page.locator('.sheet-wrap.open:last-of-type .sheet-back').click(); await page.waitForFunction(() => document.querySelectorAll('.sheet-wrap.open').length === 1);
+await closeAi();
+// Recipe book: ♡ on the card and on the recipe page.
+check(await page.locator('#pk-grid .card-wrap .heart').count() === await page.locator('#pk-grid .pick').count(), 'every recipe book card has a ♡');
+const bookName = (await page.locator('#pk-grid .pick .pick-name').first().innerText()).trim();
+await page.locator('#pk-grid .card-wrap .heart').first().click();
+await page.waitForFunction(() => /Saved \(2\)/.test(document.querySelector('#pk-saved')?.textContent ?? ''));
+fv = await favs();
+check(fv.length === 2 && fv[1].kind === 'book' && fv[1].meal.name === bookName && fv[1].meal.ingredients.length > 0, 'tap ♡ on a recipe book card: saved with the recipe', bookName);
+check(await page.locator('.sheet-wrap.open').count() === 0, '♡ on a book card doesn\'t open the recipe');
+// One Saved list for both.
+await page.locator('#pk-saved').click();
+await page.waitForSelector('[data-open]');
+const savedNames = await page.locator('.sheet-wrap.open [data-open] .pick-name').allInnerTexts();
+check(savedNames.join('|') === `${bookName}|Keema Matar`, '❤️ Saved lists AI and recipe book recipes together, newest first', savedNames.join('|'));
+await shot('8-saved');
+await page.locator('.sheet-wrap.open [data-open]', { hasText: bookName }).click();
+await page.waitForSelector('#rc-add');
+check(/❤️ Saved/.test(await page.locator('.sheet-wrap.open:last-of-type .fav-row').innerText()), 'saved book recipe opens with its ingredients and ❤️ Saved');
+await page.locator('.sheet-wrap.open:last-of-type .sheet-back').click(); await page.waitForFunction(() => document.querySelectorAll('.sheet-wrap.open').length === 1);
+await page.locator('.sheet-wrap.open .sheet-back').click(); await closed();
+
+// Next day: yesterday's ideas are still there; the first tap asks before clearing the unsaved ones.
+const isoDay = off => page.evaluate(off => { const d = new Date(); d.setDate(d.getDate() + off); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }, off);
+const yday = await isoDay(-1);
+await page.evaluate(yday => new Promise(res => {
+  const r = indexedDB.open('pantry');
+  r.onsuccess = () => {
+    const tx = r.result.transaction('kv', 'readwrite'); const st = tx.objectStore('kv'); const q = st.get('aiChef');
+    q.onsuccess = () => { const v = q.result.value; v.date = yday; v.uses = 3; for (const c of Object.values(v.byCol)) c.day = yday; st.put({ key: 'aiChef', value: v }); };
+    tx.oncomplete = () => { r.result.close(); res(); };
+  };
+}), yday);
+await page.reload({ waitUntil: 'networkidle' });
+await page.locator('[data-tab=picks]').click();
+const goText = await page.locator('#ai-go').innerText();
+check(/See your AI recipes \(8\)/.test(goText) && /From \w{3},? \d{1,2} \w{3}/.test(goText) && /3 of 3 left today/.test(await page.locator('.ai-left').innerText()), 'next day: yesterday\'s 8 ideas still there ("From <date>"), 3 new tries', flat(goText));
+await openAi();
+check(/^From /.test(await page.locator(`${aiSheet} .ai-h`).first().innerText()) && /Make today’s recipes/.test(await page.locator('#ai-more').innerText()) && await page.locator('#ai-more').isEnabled(), 'AI Chef shows "From <date>" and "Make today’s recipes"');
+const callsDay = aiPrompts.length;
+await page.locator('#ai-more').click();
+await page.waitForSelector('#ai-clear');
+const warnText = await page.locator('.sheet-wrap.open', { has: page.locator('#ai-clear') }).innerText();
+check(/Make today’s ideas\?[\s\S]*clears 7 ideas from[\s\S]*that you haven't saved[\s\S]*Tap ♡ on any you want to keep/.test(warnText), 'first tap of the day: "This clears 7 ideas from <date> that you haven\'t saved. Tap ♡…"', flat(warnText));
+await shot('9-new-day');
+await page.locator('#ai-review').click();
+await page.waitForSelector('#ai-clear', { state: 'detached' });
+check(aiPrompts.length === callsDay && await page.locator(`${aiSheet} .ai-card`).count() === 8, '"Review & save first": nothing cleared, no AI call');
+await page.locator('#ai-more').click();
+await page.locator('#ai-clear').click();
+await page.waitForFunction(() => !document.querySelector('.sheet.neon .ai-loading') && !/^From/.test(document.querySelector('.sheet.neon .ai-h')?.textContent ?? 'x'), null, { timeout: 10000 });
+const sentDay = aiPrompts.at(-1) ?? '';
+check(aiPrompts.length === callsDay + 1 && /Do not repeat: Keema Matar\./.test(sentDay), 'cleared & made new: saved recipes are not repeated; cleared ideas aren\'t sent', (sentDay.match(/Do not repeat:[^\n]*/) ?? [''])[0]);
+check(await page.locator(`${aiSheet} .ai-card`).count() === 2 && await page.locator(`${aiSheet} .ai-h`).count() === 0, 'yesterday\'s unsaved ideas are gone; only today\'s are shown');
+check(await page.locator('.toast:has-text("Earlier ideas cleared. Your 2 saved recipes are in ❤️ Saved.")').count() === 1, 'message: "Earlier ideas cleared. Your 2 saved recipes are in ❤️ Saved."');
+m = await readDb();
+const ai = m.kv.find(r => r.key === 'aiChef').value;
+check(ai.byCol.regular.day === await isoDay(0) && ai.byCol.regular.sets.length === 1 && ai.uses === 1, 'saved: today\'s ideas only, 1 try used');
+check((await favs()).length === 2, 'saved recipes kept');
+await closeAi();
+// More taps the same day don't ask again.
+await page.locator('[data-tab=items]').click();
+await newItem('Tofu 300g'); await saveNoExpiry();
+await page.locator('[data-tab=picks]').click();
+await openAi();
+await page.locator('#ai-more').click();
+await page.waitForFunction(() => document.querySelectorAll('.sheet.neon .ai-card').length >= 4, null, { timeout: 10000 });
+check(await page.locator('#ai-clear').count() === 0 && /✨ New/.test(await page.locator(`${aiSheet} .ai-h`).first().innerText()), 'second tap the same day: no question, ideas are added');
+await closeAi();
+// Un-save from the Saved list.
+await page.locator('#pk-saved').click(); await page.waitForSelector('[data-open]');
+await page.locator('.sheet-wrap.open .card-wrap', { hasText: bookName }).locator('.heart').click();
+await page.waitForFunction(() => document.querySelectorAll('.sheet-wrap.open [data-open]').length === 1);
+check((await favs()).length === 1, 'tap ❤️ in Saved: removed');
+await page.locator('.sheet-wrap.open .sheet-back').click(); await closed();
+check(/❤️ Saved \(1\)/.test(await page.locator('#pk-saved').innerText()), 'Saved button count updates');
+
 // ---------- 8b. An empty saved recipe list (old key bug) is loaded again ----------
 await page.evaluate(() => new Promise(res => { const r = indexedDB.open('pantry'); r.onsuccess = () => { const t = r.result.transaction('kv', 'readwrite'); t.objectStore('kv').put({ key: 'recipes', value: { fetchedAt: Date.now(), meals: [] } }); t.oncomplete = () => { r.result.close(); res(); }; }; }));
 const before8b = apiUrls.length;

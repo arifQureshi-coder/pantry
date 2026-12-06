@@ -129,11 +129,11 @@ export async function ensureCollections(): Promise<Collection[]> {
 
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
-export interface Backup { app: 'pantry'; version: 1 | 2 | 3; exportedAt: string; items: Item[]; categories: Category[]; collections?: Collection[]; shopping: ShopItem[]; events: WasteEvent[]; purchases?: Purchase[]; settings: Omit<Settings, 'geminiKey' | 'openaiKey' | 'mealdbKey'>; }
+export interface Backup { app: 'pantry'; version: 1 | 2 | 3; exportedAt: string; items: Item[]; categories: Category[]; collections?: Collection[]; shopping: ShopItem[]; events: WasteEvent[]; purchases?: Purchase[]; favourites?: Fav[]; settings: Omit<Settings, 'geminiKey' | 'openaiKey' | 'mealdbKey'>; }
 export async function exportData(): Promise<Backup> {
   const { geminiKey, openaiKey, mealdbKey, ...settings } = await getSettings();
   void geminiKey; void openaiKey; void mealdbKey;
-  return { app: 'pantry', version: 3, exportedAt: new Date().toISOString(), items: await getAll('items'), categories: await getAll('categories'), collections: await getAll('collections'), shopping: await getAll('shopping'), events: await getAll('events'), purchases: await getAll('purchases'), settings };
+  return { app: 'pantry', version: 3, exportedAt: new Date().toISOString(), items: await getAll('items'), categories: await getAll('categories'), collections: await getAll('collections'), shopping: await getAll('shopping'), events: await getAll('events'), purchases: await getAll('purchases'), favourites: await getFavs(), settings };
 }
 export async function importData(b: Backup) {
   if (b?.app !== 'pantry' || !Array.isArray(b.items)) throw new Error('Not a Pantry backup file');
@@ -142,6 +142,7 @@ export async function importData(b: Backup) {
     for (const row of (b as any)[s] ?? []) await put(s, withCollection(s, row));
   }
   await put('kv', { key: 'catsSeeded', value: true });
+  if (Array.isArray(b.favourites)) await saveFavs(b.favourites);
   await ensureCollections();
   if (b.settings) await saveSettings({ ...(await getSettings()), ...b.settings });
 }
@@ -209,13 +210,24 @@ export async function saveCustomTypes(list: FoodType[]) { await put('kv', { key:
 
 /** AI Chef: today's taps (shared across collections) and each collection's saved meals, so reopening costs nothing and works offline. */
 /** sets: one per tap, oldest first. full: the last tap got the whole 6; if not, sig = the groceries it was made from. */
-export interface AiCol { sets: import('./aichef').AiMeal[][]; view: number; full?: boolean; sig?: string; }
+/** day: the date these ideas were made. They stay until new ideas are made on a later day (saved ones live in favourites). */
+export interface AiCol { sets: import('./aichef').AiMeal[][]; view: number; full?: boolean; sig?: string; day?: string; }
 export interface AiDay { date: string; uses: number; byCol: Record<string, AiCol>; }
 export async function getAiDay(today: string): Promise<AiDay> {
   const row = await get<{ key: string; value: any }>('kv', 'aiChef');
   const v = row?.value;
   // Older saves kept one list of sets (always Regular): move them under Regular.
   const byCol: Record<string, AiCol> = v?.byCol ?? (Array.isArray(v?.sets) && v.sets.length ? { [REGULAR_ID]: { sets: v.sets, view: Math.min(v.view ?? 0, v.sets.length - 1) } } : {});
+  // Ideas saved before each collection kept its own day: they were made on the last day AI Chef was used.
+  for (const c of Object.values(byCol)) if (!c.day && v?.date) c.day = v.date;
   return v?.date === today ? { date: today, uses: v.uses ?? 0, byCol } : { date: today, uses: 0, byCol };
 }
 export async function saveAiDay(d: AiDay) { await put('kv', { key: 'aiChef', value: d }); }
+
+/** A saved (❤️) recipe: kept until the user un-saves it. AI recipes and recipe book recipes share one list. */
+export interface Fav { id: string; kind: 'ai' | 'book'; savedAt: number; ai?: import('./aichef').AiMeal; meal?: import('./recipes').Meal; }
+export async function getFavs(): Promise<Fav[]> {
+  const row = await get<{ key: string; value: Fav[] }>('kv', 'favourites');
+  return Array.isArray(row?.value) ? row!.value : [];
+}
+export async function saveFavs(f: Fav[]) { await put('kv', { key: 'favourites', value: f }); }

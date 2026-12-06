@@ -6,7 +6,7 @@ import { daysUntil, formatDate, parseExpiry } from './dates';
 import { lookupBarcode } from './off';
 import { askAI, extractReceipt, readExpiry, suggestCategory, suggestCategories, suggestIngredients, fileToJpeg, hasKey } from './ai';
 import { fixKey, canonical, isBasic } from './ingredients';
-import { allPicks, setCount, PER_SET, REGIONS, regionName, splitSteps, fetchAllMeals, type Meal, type Scored, type PantryIng } from './recipes';
+import { allPicks, setCount, PER_SET, REGIONS, splitSteps, fetchAllMeals, scoreMeal, type Meal, type Scored, type PantryIng, type Region } from './recipes';
 import { FOOD_TYPES, TYPE_SECTIONS, typeById, typeIngredients, guessType, type FoodType } from './foodtypes';
 import { DIETS } from './diets';
 import { chefPrompt, parseChef, salvageMeals, pantrySig, AI_PER_DAY, AI_TARGET, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
@@ -973,6 +973,7 @@ async function loadPicksState() {
   if (c) { R.meals = c.meals; R.fetchedAt = c.fetchedAt; }
   R.day = await db.getPicksDay(todayISO());
   A.day = await db.getAiDay(todayISO());
+  F.list = await db.getFavs();
 }
 /** Recipes are loaded once and kept on the phone; refreshed weekly when online. */
 async function ensureRecipes(force = false) {
@@ -1010,16 +1011,17 @@ function picksBannerHtml() {
 function bindPicksBanner() { $('#picks-open')?.addEventListener('click', () => { S.tab = 'picks'; render(); window.scrollTo(0, 0); }); }
 
 /** "✓ Main: Chickpeas" when the main ingredient is in the pantry; "🛒 Buy chicken" when it isn't. */
+const regionName = (id: Region) => REGIONS.find(r => r.id === id)?.name ?? '';
 function mainLine(c: Scored) {
   if (!c.hero) return '';
   const hit = c.hits[canonical(c.hero)];
   return hit ? `<span class="main-ok">✓ Main: ${esc(hit.name)}</span>` : `<span class="shop-for">🛒 Buy ${esc(c.hero)}</span>`;
 }
 function pickCardHtml(c: Scored) {
-  return `<button class="pick${c.tier === 3 ? ' is-weak' : ''}" data-meal="${esc(c.meal.id)}">
+  return `<div class="card-wrap">${heartBtn(favId('book', c.meal.id))}<button class="pick${c.tier === 3 ? ' is-weak' : ''}" data-meal="${esc(c.meal.id)}">
     <img src="${esc(c.meal.thumb)}" alt="" loading="lazy">
     <span class="pick-body"><span class="pick-region">${esc(regionName(c.region))}</span><b class="pick-name">${esc(c.meal.name)}</b>
-    ${mainLine(c)}<span class="pick-have">Have ${c.have} of ${c.total}</span>${c.tier === 3 ? '<span class="weak">⚠️ Not a good match</span>' : ''}${c.rescue.length ? `<span class="rescue">⏰ Uses ${c.rescue.length} expiring</span>` : ''}</span></button>`;
+    ${mainLine(c)}<span class="pick-have">Have ${c.have} of ${c.total}</span>${c.tier === 3 ? '<span class="weak">⚠️ Not a good match</span>' : ''}${c.rescue.length ? `<span class="rescue">⏰ Uses ${c.rescue.length} expiring</span>` : ''}</span></button></div>`;
 }
 function cookFromSelect() {
   return `<label class="cook-from"><span class="muted small">Cook from</span><select id="pk-col" class="sort col-filter" aria-label="Cook from collection">
@@ -1047,7 +1049,7 @@ function picksView() {
       <span class="set-label">Set ${view + 1} of ${sets}${dots}</span>
       <button class="icon-btn" id="pk-next" aria-label="Next set" ${view < sets - 1 ? '' : 'disabled'}>›</button></div>` : '';
   return `<header class="hdr"><h1>Pantry Picks</h1>${gearBtn()}</header>
-    <div class="row-between picks-top">${cookFromSelect()}</div>
+    <div class="row-between picks-top">${cookFromSelect()}<button class="btn-filter ${F.list.length ? 'on' : ''}" id="pk-saved">❤️ Saved${F.list.length ? ` (${F.list.length})` : ''}</button></div>
     <div class="chips cuisine-chips" role="group" aria-label="Cuisine"><span class="muted small">Cuisine:</span>
       <button class="chip ${cuisines().length ? '' : 'on'}" data-cuisine="">All</button>${REGIONS.map(r => `<button class="chip ${cuisines().includes(r.id) ? 'on' : ''}" data-cuisine="${r.id}">${r.icon} ${esc(r.name)}</button>`).join('')}</div>
     ${dietNote}
@@ -1093,6 +1095,8 @@ function bindPicks() {
     }, { passive: true });
   }
   document.querySelectorAll<HTMLElement>('[data-meal]').forEach(b => b.onclick = () => { const c = todaysCards().find(x => x.meal.id === b.dataset.meal); if (c) openRecipe(c); });
+  bindHearts(document.getElementById('pk-grid'), () => { const x = window.scrollY; render(); window.scrollTo(0, x); });
+  $('#pk-saved')?.addEventListener('click', openSavedSheet);
   bindAiChef();
   void ensureRecipes();
 }
@@ -1115,6 +1119,7 @@ function openRecipe(c: Scored) {
   const note = c.tier === 3 ? `<div class="warn-box"><p>⚠️ Not a good match: you have ${c.have} of ${c.total} ingredients.</p></div>`
     : !c.heroOk ? `<div class="warn-box"><p>🛒 You don't have the main ingredient (${esc(c.hero ?? '')}).</p></div>` : '';
   const s = sheet(`<img class="recipe-img" src="${esc(c.meal.thumb)}" alt="">
+    <div class="fav-row" data-favrow="${favId('book', c.meal.id)}"></div>
     ${note}
     <p class="muted">${esc(regionName(c.region))} · ${esc(c.meal.area)} · Have ${c.have} of ${c.total}${c.rescue.length ? ` · uses ${esc(c.rescue.join(', '))}` : ''}</p>
     <h3>Ingredients</h3><ul class="plain recipe-ings">${rows}</ul>
@@ -1122,6 +1127,7 @@ function openRecipe(c: Scored) {
     <h3>Steps</h3><ol class="recipe-steps">${splitSteps(c.meal.steps).map(t => `<li>${esc(t)}</li>`).join('')}</ol>
     <div class="sheet-foot"><button class="btn ghost" data-close>Close</button><button class="btn primary" id="rc-add" ${missing.length ? '' : 'disabled'}>${missing.length ? `Add missing to list (${missing.length})` : 'You have everything'}</button></div>`, { full: true, title: c.meal.name });
   $('#rc-add', s.el).onclick = async () => { await addToShopping(missing); s.close(); render(); };
+  paintFavRow(s.el);
 }
 
 // ---------- AI Chef: personalised meals (own AI key for now; paid feature at launch) ----------
@@ -1151,7 +1157,7 @@ function aiChefHtml() {
   const saved = c?.sets.flat().length ?? 0;
   const keyNote = hasKey(S.settings) ? '' : '<p class="muted small center">Uses your AI key: add a free Gemini key in ⚙️ Settings.</p>';
   const title = saved ? `See your AI recipes (${saved})` : 'Make my recipes';
-  const sub = saved ? `Saved for ${esc(colLabel())} · tap to open` : !enough ? `Not enough ingredients in ${esc(colLabel())} yet` : `Personalised meals from your ${esc(colLabel())} groceries`;
+  const sub = saved ? `${c!.day && c!.day !== todayISO() ? `From ${esc(shortDay(c!.day))}` : 'Today'} for ${esc(colLabel())} · tap to open` : !enough ? `Not enough ingredients in ${esc(colLabel())} yet` : `Personalised meals from your ${esc(colLabel())} groceries`;
   return `<button class="magic" id="ai-go" ${!saved && (!left || !enough) ? 'disabled' : ''}>
       <span class="magic-icon">✨🪄</span><span class="magic-text"><b>${title}</b><small>${sub}</small></span></button>
     <p class="muted small center ai-left">${left ? `${left} of ${AI_PER_DAY} left today` : 'No AI recipes left today'} · shared across all collections</p>
@@ -1175,26 +1181,31 @@ function paintAiSheet() {
   const enough = chefPantry().length >= MIN_TYPES;
   const c = aiCol();
   const pantry = chefPantry();
-  const usedUp = !!c && c.full === false && c.sig === pantrySig(pantry, cuisines());
+  const old = !!c?.sets.length && c.day !== todayISO(); // ideas from an earlier day: kept until new ones are made
+  const usedUp = !!c && !old && c.full === false && c.sig === pantrySig(pantry, cuisines());
   const lastSet = c?.sets[c.sets.length - 1] ?? [];
-  const card = (m: AiMeal) => `<button class="ai-card" data-ai="${esc(m.id)}">${aiEmoji(m)}
+  const card = (m: AiMeal) => `<div class="card-wrap">${heartBtn(favId('ai', m.id))}<button class="ai-card" data-ai="${esc(m.id)}">${aiEmoji(m)}
       <span class="ai-body"><span class="pick-region">✨ AI · ${esc(m.cuisine || 'Home style')} · ${m.minutes} min</span><b class="pick-name">${esc(m.name)}</b>
       ${m.mainHave ? `<span class="main-ok">✓ Main: ${esc(m.main)}</span>` : `<span class="shop-for">🛒 Buy ${esc(m.main)}</span>`}
       <span class="pick-have">Have ${m.ingredients.filter(i => i.have).length} of ${m.ingredients.length}${m.buy.length ? ` · Buy: ${esc(m.buy.slice(0, 3).join(' + '))}` : ''}</span>
-      ${m.swaps[0] ? `<span class="muted small">🔁 ${esc(m.swaps[0])}</span>` : ''}</span></button>`;
+      ${m.swaps[0] ? `<span class="muted small">🔁 ${esc(m.swaps[0])}</span>` : ''}</span></button></div>`;
   // One list, newest tap first; the latest tap's meals under "New".
   const older = (c?.sets.slice(0, -1) ?? []).slice().reverse().flat();
-  const cards = lastSet.length ? `${c!.sets.length > 1 ? '<h4 class="ai-h">✨ New</h4>' : ''}${lastSet.map(card).join('')}${older.length ? `<h4 class="ai-h">Earlier</h4>${older.map(card).join('')}` : ''}` : '';
-  const fewer = c && c.full === false && lastSet.length ? `<p class="muted small center">Only ${lastSet.length} good idea${lastSet.length === 1 ? '' : 's'} from what you have in ${esc(colLabel())}${usedUp ? '' : '. Add a few groceries for more'}.</p>` : '';
+  const cards = !lastSet.length ? '' : old
+    ? `<h4 class="ai-h">From ${esc(shortDay(c!.day))}</h4>${[...lastSet, ...older].map(card).join('')}`
+    : `${c!.sets.length > 1 ? '<h4 class="ai-h">✨ New</h4>' : ''}${lastSet.map(card).join('')}${older.length ? `<h4 class="ai-h">Earlier</h4>${older.map(card).join('')}` : ''}`;
+  const fewer = c && !old && c.full === false && lastSet.length ? `<p class="muted small center">Only ${lastSet.length} good idea${lastSet.length === 1 ? '' : 's'} from what you have in ${esc(colLabel())}${usedUp ? '' : '. Add a few groceries for more'}.</p>` : '';
   body.innerHTML = `<p class="muted small center ai-left">${left ? `${left} of ${AI_PER_DAY} left today` : 'No AI recipes left today'} · shared across all collections</p>
     ${A.loading ? '<div class="ai-loading"><div class="ai-wand">🪄</div><b>Cooking up ideas…</b><p class="muted">Mixing what you have into something tasty</p></div>' : ''}
     ${A.error ? `<div class="warn-box"><p>${esc(A.error)}</p></div>` : ''}
     ${!A.loading && fewer ? fewer : ''}
-    ${!A.loading ? `<button class="magic small-magic" id="ai-more" ${!left || !enough || usedUp ? 'disabled' : ''}><span class="magic-icon">✨</span><span class="magic-text"><b>${lastSet.length ? 'Make more recipes' : 'Make my recipes'}</b><small>${!enough ? `Not enough ingredients in ${esc(colLabel())}` : usedUp ? `That's all the good ideas for what's in ${esc(colLabel())} right now. Add groceries to get new ones.` : left ? `${left} left today` : 'No more today'}</small></span></button>` : ''}
+    ${!A.loading ? `<button class="magic small-magic" id="ai-more" ${!left || !enough || usedUp ? 'disabled' : ''}><span class="magic-icon">✨</span><span class="magic-text"><b>${old ? 'Make today’s recipes' : lastSet.length ? 'Make more recipes' : 'Make my recipes'}</b><small>${!enough ? `Not enough ingredients in ${esc(colLabel())}` : usedUp ? `That's all the good ideas for what's in ${esc(colLabel())} right now. Add groceries to get new ones.` : left ? `${left} left today` : 'No more today'}</small></span></button>` : ''}
+    <p class="ai-info">ⓘ Ideas stay until you make new ones on another day. Tap ♡ to keep one forever in <b>❤️ Saved</b>.</p>
     ${!A.loading && cards ? `<div class="ai-list">${cards}</div>` : ''}
     <p class="muted small center">Made by AI from your groceries. Check allergens and labels yourself.</p>`;
   body.querySelector('#ai-more')?.addEventListener('click', () => void startAiRecipes());
   body.querySelectorAll<HTMLElement>('[data-ai]').forEach(b => b.onclick = () => { const m = aiCol()?.sets.flat().find(x => x.id === b.dataset.ai); if (m) openAiRecipe(m); });
+  bindHearts(body, paintAiSheet);
 }
 /** On the last tap of the day, check first: "Use it for Regular?" */
 async function startAiRecipes() {
@@ -1204,7 +1215,20 @@ async function startAiRecipes() {
   if (!hasKey(S.settings)) { A.sheet?.close(); A.sheet = null; toast('Add your AI key in Settings first'); S.tab = 'settings'; render(); return; }
   if (chefPantry().length < MIN_TYPES) { A.error = `Not enough ingredients in ${colLabel()} yet. Add a few groceries first.`; if (A.sheet) paintAiSheet(); else render(); return; }
   const cc = aiCol();
-  if (cc && cc.full === false && cc.sig === pantrySig(chefPantry(), cuisines())) { openAiSheet(); return; } // all good ideas already made for these groceries
+  const stale = !!cc?.sets.length && cc.day !== todayISO();
+  if (cc && !stale && cc.full === false && cc.sig === pantrySig(chefPantry(), cuisines())) { openAiSheet(); return; } // all good ideas already made for these groceries
+  // First tap on a new day clears the earlier ideas (saved ones stay): check first if any aren't saved.
+  const unsaved = stale ? cc!.sets.flat().filter(m => !isFav(favId('ai', m.id))).length : 0;
+  if (unsaved) {
+    const last = A.day.uses === AI_PER_DAY - 1;
+    const s = sheet(`<p>This clears <b>${unsaved} idea${unsaved === 1 ? '' : 's'}</b> from ${esc(shortDay(cc!.day))} that you haven't saved.</p>
+      <p>Tap ♡ on any you want to keep. Saved recipes stay in <b>❤️ Saved</b>.</p>
+      ${last ? `<p class="muted">This is also your last AI try today, for <b>${esc(colLabel())}</b>.</p>` : ''}
+      <div class="exp-actions"><button class="btn tonal" id="ai-review">Review &amp; save first</button><button class="btn primary" id="ai-clear">Clear &amp; make new</button></div>`, { title: 'Make today’s ideas?' });
+    $('#ai-review', s.el).onclick = () => { s.close(); openAiSheet(); };
+    $('#ai-clear', s.el).onclick = () => { s.close(); openAiSheet(); void makeAiRecipes(); };
+    return;
+  }
   if (A.day.uses === AI_PER_DAY - 1) {
     const s = sheet(`<p>This is your last AI try today. Use it for <b>${esc(colLabel())}</b>?</p>
       <div class="sheet-foot"><button class="btn ghost" data-close>Not now</button><button class="btn primary" id="ai-last">Yes, make recipes</button></div>`, { title: 'Last AI try today' });
@@ -1219,9 +1243,13 @@ async function makeAiRecipes() {
   const pantry = chefPantry();
   const count = AI_TARGET;
   A.loading = true; A.error = ''; paintAiSheet();
-  const prev = A.day.byCol[col];
+  const before = A.day.byCol[col];
+  const prev = before?.day === todayISO() ? before : undefined; // earlier days' ideas are cleared by this tap
+  const cleared = !prev && !!before?.sets.length;
+  // Don't repeat today's ideas or saved ones (recent saves only, so the request stays small).
+  const avoid = [...new Set([...(prev?.sets ?? []).flat().map(m => m.name), ...F.list.filter(f => f.ai).slice(-30).map(f => f.ai!.name)])];
   const ask = async () => {
-    const prompt = chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid: (prev?.sets ?? []).flat().map(m => m.name), count, cuisines: cuisineNames() });
+    const prompt = chefPrompt(pantry, { diets: diets(), people: S.settings.people ?? 2, spice: S.settings.spice ?? 'medium', avoid, count, cuisines: cuisineNames() });
     let j: any;
     try { j = await askAI(S.settings, prompt, undefined, 0.5); }
     catch (e: any) { if (e?.raw) j = salvageMeals(e.raw); else throw e; } // broken text: keep the recipes that can be read
@@ -1236,8 +1264,9 @@ async function makeAiRecipes() {
     if (!meals.length) throw new Error('no meals');
     const sets = [...(prev?.sets ?? []), meals];
     const full = meals.length >= AI_TARGET;
-    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, byCol: { ...A.day.byCol, [col]: { sets, view: sets.length - 1, full, ...(full ? {} : { sig: pantrySig(pantry, cuisines()) }) } } };
+    A.day = { ...A.day, date: todayISO(), uses: A.day.uses + 1, byCol: { ...A.day.byCol, [col]: { sets, view: sets.length - 1, full, day: todayISO(), ...(full ? {} : { sig: pantrySig(pantry, cuisines()) }) } } };
     await db.saveAiDay(A.day);
+    if (cleared) { const n = F.list.length; toast(n ? `Earlier ideas cleared. Your ${n} saved recipe${n === 1 ? ' is' : 's are'} in ❤️ Saved.` : 'Earlier ideas cleared. Tap ♡ to keep ones you like.'); }
   } catch (e: any) {
     A.error = !navigator.onLine ? "You're offline. AI recipes need the internet."
       : e?.limit ? `${e.message} (This didn't use a try.)` : 'Something went wrong. Please try again. (This didn\'t use a try.)';
@@ -1249,6 +1278,7 @@ function openAiRecipe(m: AiMeal) {
     return `<li class="${basic ? 'basic' : i.have ? 'have' : 'need'}"><span class="tick">${basic ? '·' : i.have ? '✓' : '○'}</span><span>${esc(i.name)}${i.qty ? ` <small class="muted">${esc(i.qty)}</small>` : ''}</span></li>`;
   }).join('');
   const s = sheet(`${aiEmoji(m, true)}
+    <div class="fav-row" data-favrow="${favId('ai', m.id)}"></div>
     <p class="muted">✨ AI Chef · ${esc(m.cuisine)} · ${m.minutes} min · ${m.mainHave ? `✓ Main: ${esc(m.main)}` : `🛒 Buy ${esc(m.main)}`}</p>
     <h3>Ingredients</h3><ul class="plain recipe-ings">${rows}</ul>
     ${m.swaps.length ? `<h3>Swaps</h3><ul class="plain swaps">${m.swaps.map(x => `<li>🔁 ${esc(x)}</li>`).join('')}</ul>` : ''}
@@ -1256,6 +1286,63 @@ function openAiRecipe(m: AiMeal) {
     <p class="muted small">Made by AI from your groceries. Check allergens and labels yourself.</p>
     <div class="sheet-foot"><button class="btn ghost" data-close>Close</button><button class="btn primary" id="ai-add" ${m.buy.length ? '' : 'disabled'}>${m.buy.length ? `Add missing to list (${m.buy.length})` : 'You have everything'}</button></div>`, { full: true, title: m.name });
   $('#ai-add', s.el).onclick = async () => { await addToShopping(m.buy); s.close(); render(); paintAiSheet(); };
+  paintFavRow(s.el);
+}
+
+// ---------- ❤️ Saved recipes: AI and recipe book in one list, kept until un-saved ----------
+const F = { list: [] as db.Fav[] };
+const favId = (kind: db.Fav['kind'], id: string) => `${kind}:${id}`;
+const isFav = (id: string) => F.list.some(f => f.id === id);
+const shortDay = (iso?: string) => iso ? new Date(`${iso}T00:00`).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }) : 'earlier';
+const heartBtn = (id: string) => `<button class="heart ${isFav(id) ? 'on' : ''}" data-fav="${esc(id)}" aria-pressed="${isFav(id)}" aria-label="${isFav(id) ? 'Remove from saved' : 'Save recipe'}">${isFav(id) ? '❤️' : '♡'}</button>`;
+/** Save or un-save. Finds the recipe on screen (today's AI ideas or the recipe book) or in the saved list. */
+async function toggleFav(id: string) {
+  if (isFav(id)) {
+    F.list = F.list.filter(f => f.id !== id); await db.saveFavs(F.list);
+    toast('Removed from ❤️ Saved'); return;
+  }
+  const [kind, rid] = [id.slice(0, id.indexOf(':')) as db.Fav['kind'], id.slice(id.indexOf(':') + 1)];
+  const ai = kind === 'ai' ? Object.values(A.day.byCol).flatMap(c => c.sets.flat()).find(m => m.id === rid) : undefined;
+  const meal = kind === 'book' ? R.meals?.find(m => m.id === rid) : undefined;
+  if (!ai && !meal) return;
+  F.list = [...F.list, { id, kind, savedAt: Date.now(), ...(ai ? { ai } : { meal }) }]; await db.saveFavs(F.list);
+  toast('Saved to ❤️ Saved');
+}
+function bindHearts(root: ParentNode | null, repaint: () => void) {
+  root?.querySelectorAll<HTMLElement>('[data-fav]').forEach(b => b.onclick = async e => { e.stopPropagation(); await toggleFav(b.dataset.fav!); repaint(); });
+}
+/** The save row on a recipe page; AI ideas also say when they'd be cleared. */
+function paintFavRow(root: HTMLElement) {
+  const row = root.querySelector<HTMLElement>('[data-favrow]'); if (!row) return;
+  const id = row.dataset.favrow!, on = isFav(id);
+  row.innerHTML = `<button class="btn ${on ? 'tonal' : 'ghost'} fav-btn" id="fav-toggle">${on ? '❤️ Saved' : '♡ Save recipe'}</button>
+    <small class="muted">${on ? 'Kept in ❤️ Saved until you remove it' : id.startsWith('ai:') ? 'Not saved · clears when you make new ideas on another day' : 'Save it to find it again in ❤️ Saved'}</small>`;
+  $('#fav-toggle', row).onclick = async () => { await toggleFav(id); paintFavRow(root); if (A.sheet) paintAiSheet(); if (S.tab === 'picks' && !A.sheet) { const x = window.scrollY; render(); window.scrollTo(0, x); } };
+}
+/** A saved recipe book recipe, scored against what's in the current collection now. */
+function scoredFor(meal: Meal): Scored {
+  return bookPicks().find(c => c.meal.id === meal.id) ?? scoreMeal(meal, pantryIngredients(R.col)) ?? {
+    meal, region: '' as Region, have: 0, total: meal.ingredients.length, ratio: 0, rescue: [], heroOk: true, tier: 1, hits: {},
+    missing: meal.ingredients.map(i => i.name).filter(n => !isBasic(n)),
+  };
+}
+function openSavedSheet() {
+  const s = sheet('<div id="sv-body"></div>', { full: true, title: '❤️ Saved recipes' });
+  const paint = () => {
+    const list = F.list.slice().reverse();
+    $('#sv-body', s.el).innerHTML = list.length ? `<p class="muted small">Kept until you remove them. Tap ♡ to remove.</p><div class="ai-list">${list.map(f => {
+      const name = f.ai?.name ?? f.meal?.name ?? '';
+      const pic = f.ai ? aiEmoji(f.ai) : `<img class="ai-img" src="${esc(f.meal!.thumb)}" alt="" loading="lazy">`;
+      const sub = f.ai ? `✨ AI · ${esc(f.ai.cuisine || 'Home style')} · ${f.ai.minutes} min` : `📖 ${esc(f.meal!.area)}`;
+      return `<div class="card-wrap">${heartBtn(f.id)}<button class="ai-card" data-open="${esc(f.id)}">${pic}<span class="ai-body"><span class="pick-region">${sub}</span><b class="pick-name">${esc(name)}</b><span class="muted small">Saved ${esc(new Date(f.savedAt).toLocaleDateString('en-AU', { day: 'numeric', month: 'short' }))}</span></span></button></div>`;
+    }).join('')}</div>` : '<div class="empty"><div class="empty-icon">❤️</div><h3>No saved recipes yet</h3><p>Tap ♡ on any recipe, from AI Chef or the recipe book, to keep it here.</p></div>';
+    bindHearts(s.el, () => { paint(); if (S.tab === 'picks') render(); });
+    s.el.querySelectorAll<HTMLElement>('[data-open]').forEach(b => b.onclick = () => {
+      const f = F.list.find(x => x.id === b.dataset.open); if (!f) return;
+      if (f.ai) openAiRecipe(f.ai); else if (f.meal) openRecipe(scoredFor(f.meal));
+    });
+  };
+  paint();
 }
 
 // ---------- food Types ----------
