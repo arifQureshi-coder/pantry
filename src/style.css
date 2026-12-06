@@ -410,17 +410,3 @@ button.card:active { background: var(--surface-2); }
 /* ---------- export ---------- */
 .exp-actions { display: grid; gap: 10px; margin-top: 12px; }
 .exp-actions .btn { width: 100%; justify-content: center; }
-#print-area { display: none; }
-@media print {
-  body > *:not(#print-area) { display: none !important; }
-  body { background: #fff !important; }
-  #print-area { display: block; color: #000; font: 12pt/1.45 -apple-system, system-ui, sans-serif; padding: 0 4mm; }
-  #print-area h1 { font-size: 18pt; margin: 0 0 2pt; }
-  #print-area .sub { color: #555; margin: 0 0 10pt; }
-  #print-area h2 { font-size: 13pt; margin: 12pt 0 4pt; border-bottom: 1px solid #ccc; padding-bottom: 2pt; }
-  #print-area ul { list-style: none; margin: 0; padding: 0; }
-  #print-area li { display: flex; gap: 8pt; align-items: baseline; padding: 3pt 0; break-inside: avoid; }
-  #print-area .box { width: 10pt; height: 10pt; border: 1px solid #555; border-radius: 2pt; flex: none; font-size: 8pt; text-align: center; line-height: 10pt; }
-  #print-area .d { color: #555; margin-left: auto; font-size: 10.5pt; text-align: right; }
-  #print-area li.done .t { text-decoration: line-through; color: #777; }
-}

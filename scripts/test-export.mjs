@@ -23,9 +23,14 @@ const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, de
 // Record share / copy / print instead of opening the phone's sheets.
 await ctx.addInitScript(() => {
   window.__exp = { shared: [], copied: [], printed: [] };
-  navigator.share = async d => { window.__exp.shared.push(d); };
+  window.__exp.denyNext = false;
+  navigator.canShare = d => !!d;
+  navigator.share = async d => {
+    if (d.files && window.__exp.denyNext) { window.__exp.denyNext = false; throw Object.assign(new Error('needs a tap'), { name: 'NotAllowedError' }); }
+    if (d.files) { const f = d.files[0]; const head = new TextDecoder('latin1').decode(new Uint8Array(await f.arrayBuffer())); window.__exp.shared.push({ file: f.name, type: f.type, size: f.size, head: head.slice(0, 9), pages: (head.match(/\/Count (\d+)/) || [])[1], eof: head.trimEnd().endsWith('%%EOF') }); return; }
+    window.__exp.shared.push(d);
+  };
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.__exp.copied.push(t); } }, configurable: true });
-  window.print = () => { const a = document.getElementById('print-area'); window.__exp.printed.push({ html: a?.innerHTML ?? '', title: document.title, shown: a ? getComputedStyle(a).display : '' }); window.dispatchEvent(new Event('afterprint')); };
 });
 const page = await ctx.newPage();
 const errors = [];
@@ -93,16 +98,22 @@ await page.locator('#q').fill('');
 await page.locator('#col-filter').selectOption('all');
 await page.locator('#filter-btn').click(); await page.locator('[data-loc="Fridge"]').click(); await page.locator('#f-apply').click(); await closed();
 await page.locator('#export-btn').click(); await page.waitForSelector('#exp-pdf');
+check((await page.locator('#exp-pdfname').innerText()).includes('Pantry – All collections – '), 'sheet shows the PDF name before saving', await page.locator('#exp-pdfname').innerText());
 await page.locator('#exp-pdf').click(); await closed();
-await page.waitForTimeout(400);
 e = await exp();
-const pr = e.printed.at(-1);
-check(!!pr && pr.html.includes('Party cheese') && pr.html.includes('Milk') && !pr.html.includes('Rice'), 'PDF: follows filters (Fridge, all collections)', pr?.html.slice(0, 200));
-check(!!pr && pr.html.includes('Guests'), 'PDF: shows the collection when exporting all collections');
-check(pr?.shown === 'none' || pr?.shown === 'block', 'PDF: print area exists while printing');
-check(!!pr && pr.title.startsWith('Pantry – All collections'), 'PDF: file name from the title', pr?.title);
-check(await page.locator('#print-area').count() === 0, 'PDF: print area removed after printing');
-check(!(await page.title()).startsWith('Pantry – All'), 'PDF: page title restored');
+const pf = e.shared.at(-1);
+check(!!pf && pf.type === 'application/pdf' && /^Pantry – All collections – \d{1,2} \w{3} \d{4}\.pdf$/.test(pf.file), 'PDF: shared as a named .pdf file', pf?.file);
+check(!!pf && pf.head === '%PDF-1.4\n' && pf.eof && pf.pages === '1' && pf.size > 5000, 'PDF: a real one-page PDF', JSON.stringify(pf));
+check(await page.locator('.toast', { hasText: 'Done – Pantry – All collections' }).count() === 1, 'PDF: message names the file after sharing');
+// When the phone wants a fresh tap, a "PDF ready" sheet offers the button.
+await page.evaluate(() => { window.__exp.denyNext = true; });
+await page.locator('#export-btn').click(); await page.waitForSelector('#exp-pdf');
+await page.locator('#exp-pdf').click();
+await page.waitForSelector('#pdf-go');
+check((await page.locator('#pdf-name').innerText()).endsWith('.pdf'), 'PDF ready sheet shows the file name');
+const before = (await exp()).shared.length;
+await page.locator('#pdf-go').click(); await closed();
+check((await exp()).shared.length === before + 1, 'PDF ready: tapping shares the file');
 
 // ---------- Shopping list ----------
 await page.locator('[data-tab=shopping]').click(); await page.waitForSelector('#shop-export');

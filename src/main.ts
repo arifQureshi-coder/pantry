@@ -12,7 +12,7 @@ import { DIETS } from './diets';
 import { chefPrompt, parseChef, salvageMeals, pantrySig, AI_PER_DAY, AI_TARGET, MIN_TYPES, type AiMeal, type ChefPantry } from './aichef';
 import { ocrExpiry, ocrReceiptPhotos } from './ocr';
 import { parseReceiptParts, receiptTotalCheck, shouldFallbackToAi } from './receipt';
-import { toText, toPrintHtml, lineCount, type ExportDoc, type ExportLine } from './exporter';
+import { toText, lineCount, layoutPages, buildPdf, pdfName, PAGE, SIZE, type ExportDoc, type ExportLine, type Op } from './exporter';
 // Camera/barcode code (~400 KB) is loaded only when first needed.
 const scanner = () => import('./scanner');
 
@@ -1832,16 +1832,63 @@ async function copyText(text: string) {
   document.body.appendChild(ta); ta.select();
   const ok = document.execCommand('copy'); ta.remove(); return ok;
 }
-/** Print only the export (the phone's print screen offers Save as PDF / Save to Files). */
-function printDoc(d: ExportDoc) {
-  document.getElementById('print-area')?.remove();
-  const area = Object.assign(document.createElement('div'), { id: 'print-area', innerHTML: toPrintHtml(d) });
-  document.body.appendChild(area);
-  const title = document.title;
-  document.title = `${d.title} – ${todayLabel()}`; // becomes the PDF's file name
-  const done = () => { document.title = title; area.remove(); window.removeEventListener('afterprint', done); };
-  window.addEventListener('afterprint', done);
-  window.print();
+const PDF_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+/** Draw the export on A4 canvases and turn them into a PDF file. */
+async function makePdf(d: ExportDoc): Promise<File> {
+  const cv = document.createElement('canvas'); cv.width = PAGE.w; cv.height = PAGE.h;
+  const ctx = cv.getContext('2d')!;
+  const font = (size: number, bold: boolean) => `${bold ? '700' : '400'} ${size}px ${PDF_FONT}`;
+  const measure = (t: string, size: number, bold: boolean) => { ctx.font = font(size, bold); return ctx.measureText(t).width; };
+  const pages = layoutPages(d, measure);
+  const style: Record<Op['kind'], [number, boolean, string]> = {
+    title: [SIZE.title, true, '#111'], sub: [SIZE.sub, false, '#666'], heading: [SIZE.heading, true, '#111'],
+    line: [SIZE.line, false, '#111'], detail: [SIZE.detail, false, '#666'], footer: [SIZE.footer, false, '#999'],
+  };
+  const jpegs: { data: Uint8Array; w: number; h: number }[] = [];
+  for (const ops of pages) {
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, PAGE.w, PAGE.h);
+    for (const o of ops) {
+      const [size, bold, color] = style[o.kind];
+      ctx.font = font(size, bold); ctx.fillStyle = o.done ? '#999' : color; ctx.textAlign = o.right ? 'right' : 'left';
+      ctx.fillText(o.text, o.x, o.y);
+      if (o.kind === 'heading') { ctx.fillStyle = '#ddd'; ctx.fillRect(PAGE.m, o.y + 12, PAGE.w - 2 * PAGE.m, 2); }
+      if (o.box) {
+        const bx = PAGE.m, by = o.y - 23;
+        ctx.strokeStyle = '#777'; ctx.lineWidth = 2; ctx.strokeRect(bx, by, 24, 24);
+        if (o.done) {
+          ctx.beginPath(); ctx.moveTo(bx + 5, by + 12); ctx.lineTo(bx + 10, by + 18); ctx.lineTo(bx + 20, by + 6); ctx.strokeStyle = '#1a9e4b'; ctx.lineWidth = 3; ctx.stroke();
+          ctx.fillStyle = '#999'; ctx.fillRect(o.x, o.y - 9, ctx.measureText(o.text).width, 2); // strike through
+        }
+      }
+    }
+    const blob = await new Promise<Blob>((ok, no) => cv.toBlob(b => b ? ok(b) : no(new Error('Could not draw the PDF')), 'image/jpeg', 0.9));
+    jpegs.push({ data: new Uint8Array(await blob.arrayBuffer()), w: PAGE.w, h: PAGE.h });
+  }
+  return new File([buildPdf(jpegs) as BlobPart], pdfName(d.title, todayLabel()), { type: 'application/pdf' });
+}
+/** Share the PDF (Save to Files, AirDrop, WhatsApp…); where sharing files isn't possible, download it. */
+async function sharePdf(file: File): Promise<'shared' | 'cancelled' | 'downloaded' | 'needs-tap'> {
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: file.name }); return 'shared'; }
+    catch (e) { const n = (e as Error)?.name; if (n === 'AbortError') return 'cancelled'; if (n === 'NotAllowedError') return 'needs-tap'; throw e; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  return 'downloaded';
+}
+async function savePdf(d: ExportDoc) {
+  const file = await makePdf(d);
+  const after = (r: Awaited<ReturnType<typeof sharePdf>>) => {
+    if (r === 'shared') toast(`Done – ${file.name}`);
+    else if (r === 'downloaded') toast(`Saved to Downloads: ${file.name}`);
+  };
+  const r = await sharePdf(file);
+  if (r !== 'needs-tap') return after(r);
+  // The phone wants a fresh tap before sharing (making the PDF took a moment).
+  const s = sheet(`<p>Your PDF is ready:</p><p><b id="pdf-name">${esc(file.name)}</b></p>
+    <div class="exp-actions"><button class="btn primary" id="pdf-go">📄 Save or share PDF</button></div>
+    <p class="muted"><small>Choose <b>Save to Files</b> to keep it on your phone.</small></p>`, { title: 'PDF ready' });
+  $('#pdf-go', s.el).onclick = async () => { const r2 = await sharePdf(file); if (r2 !== 'cancelled') s.close(); after(r2); };
 }
 function openExportSheet(build: (withTicked?: boolean) => ExportDoc, kind: 'items' | 'shop') {
   let withTicked = false;
@@ -1854,7 +1901,8 @@ function openExportSheet(build: (withTicked?: boolean) => ExportDoc, kind: 'item
       ${n ? `<div class="exp-actions">
         <button class="btn primary" id="exp-share">📤 Share as text</button>
         <button class="btn tonal" id="exp-copy">📋 Copy</button>
-        <button class="btn tonal" id="exp-pdf">📄 Save as PDF</button></div>`
+        <button class="btn tonal" id="exp-pdf">📄 Save as PDF</button></div>
+        <p class="muted" id="exp-pdfname"><small>PDF name: ${esc(pdfName(d.title, todayLabel()))}</small></p>`
       : '<p>Nothing to export with this view.</p>'}`;
     $<HTMLInputElement>('#exp-ticked', s.el)?.addEventListener('change', e => { withTicked = (e.target as HTMLInputElement).checked; paint(); });
     $('#exp-share', s.el)?.addEventListener('click', async () => {
@@ -1866,7 +1914,11 @@ function openExportSheet(build: (withTicked?: boolean) => ExportDoc, kind: 'item
       toast(await copyText(text) ? 'Sharing isn’t available here – copied instead' : 'Couldn’t share');
     });
     $('#exp-copy', s.el)?.addEventListener('click', async () => { toast(await copyText(toText(build(withTicked))) ? 'Copied' : 'Couldn’t copy'); s.close(); });
-    $('#exp-pdf', s.el)?.addEventListener('click', () => { const doc = build(withTicked); s.close(); setTimeout(() => printDoc(doc), 280); });
+    $('#exp-pdf', s.el)?.addEventListener('click', async e => {
+      const b = e.currentTarget as HTMLButtonElement; b.disabled = true; b.textContent = 'Making PDF…';
+      try { await savePdf(build(withTicked)); s.close(); }
+      catch { toast('Couldn’t make the PDF – please try again'); b.disabled = false; b.textContent = '📄 Save as PDF'; }
+    });
   };
   paint();
 }
